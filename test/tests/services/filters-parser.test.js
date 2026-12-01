@@ -193,6 +193,30 @@ describe('service > filters-parser', () => {
       it.each(['12px', 'abc', '', null])('reads %p, which is not a number, as NaN', (input) => {
         expect(defaultParser.getParserForType(Number)(input)).toBeNaN();
       });
+
+      describe('on a mongoose whose Number type has no cast()', () => {
+        const legacyMongoose = {
+          Types: mongoose.Types,
+          Schema: { Types: { ...mongoose.Schema.Types, Number: function LegacyNumber() {} } },
+        };
+        const legacyParser = () => new FiltersParser(
+          IslandModel,
+          timezone,
+          { ...options, Mongoose: legacyMongoose },
+        ).getParserForType(Number);
+
+        it.each([
+          ['1e3', 1000],
+          ['10.5', 10.5],
+          [' 12 ', 12],
+        ])('reads %p as Number reads it: %p', (input, expected) => {
+          expect(legacyParser()(input)).toBe(expected);
+        });
+
+        it.each(['12px', '', null])('reads %p, which is not a number, as NaN', (input) => {
+          expect(legacyParser()(input)).toBeNaN();
+        });
+      });
     });
 
     describe('with a Date type', () => {
