@@ -15,7 +15,9 @@ function buildNumberParser(Mongoose) {
   const castNumber = typeof MongooseNumber.cast === 'function' ? MongooseNumber.cast() : Number;
 
   return (value) => {
-    if (value === null || value === '') return NaN;
+    // A blank or boolean value names no number, as it did under parseInt.
+    const isBlank = typeof value === 'string' && value.trim() === '';
+    if (value === null || isBlank || typeof value === 'boolean') return NaN;
     try {
       return castNumber(value);
     } catch (error) {

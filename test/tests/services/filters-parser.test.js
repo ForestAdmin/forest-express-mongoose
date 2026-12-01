@@ -190,7 +190,7 @@ describe('service > filters-parser', () => {
         expect(defaultParser.getParserForType(Number)(input)).toBe(expected);
       });
 
-      it.each(['12px', 'abc', '', null])('reads %p, which is not a number, as NaN', (input) => {
+      it.each(['12px', 'abc', '', ' ', '\t', true, false, null])('reads %p, which is not a number, as NaN', (input) => {
         expect(defaultParser.getParserForType(Number)(input)).toBeNaN();
       });
 
