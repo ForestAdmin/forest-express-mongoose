@@ -179,6 +179,20 @@ describe('service > filters-parser', () => {
         expect(defaultParser.getParserForType(Number)('10'))
           .toBeNumber();
       });
+
+      it.each([
+        ['1e3', 1000],
+        ['10.5', 10.5],
+        [10.5, 10.5],
+        ['0x10', 16],
+        [' 12 ', 12],
+      ])('reads %p as mongoose reads a number: %p', (input, expected) => {
+        expect(defaultParser.getParserForType(Number)(input)).toBe(expected);
+      });
+
+      it.each(['12px', 'abc', '', null])('reads %p, which is not a number, as NaN', (input) => {
+        expect(defaultParser.getParserForType(Number)(input)).toBeNaN();
+      });
     });
 
     describe('with a Date type', () => {
