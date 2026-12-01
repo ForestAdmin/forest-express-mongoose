@@ -295,6 +295,26 @@ describe('service > filters-parser', () => {
     });
   });
 
+  describe('with an object value on a text or ObjectId field', () => {
+    it.each([
+      ['a text', 'String'],
+      ['an ObjectId', 'ObjectId'],
+    ])('answers 400 on %s field', (_, type) => {
+      expect.assertions(1);
+
+      expect(() => defaultParser.getParserForType(type)({ $exists: true }))
+        .toThrow(expect.objectContaining({ status: 400 }));
+    });
+
+    it('still reads an ObjectId instance on an ObjectId field', () => {
+      expect.assertions(1);
+
+      const id = new ObjectId();
+
+      expect(defaultParser.getParserForType('ObjectId')(id)).toBe(id);
+    });
+  });
+
   describe('getParserForField', () => {
     describe('with an embedded field', () => {
       it('should return the parser for the nested field', async () => {

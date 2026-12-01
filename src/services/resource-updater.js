@@ -4,6 +4,7 @@ const createError = require('http-errors');
 const ResourcesGetter = require('./resources-getter');
 const utils = require('../utils/schema');
 const Flattener = require('./flattener');
+const { isObjectId } = require('../utils/object-id');
 
 class ResourceUpdater {
   constructor(model, params, record, user) {
@@ -17,7 +18,7 @@ class ResourceUpdater {
     const modelName = utils.getModelName(this._model);
     const schema = Interface.Schemas.schemas[utils.getModelName(this._model)];
 
-    const recordId = this._record._id;
+    const recordId = this._getRecordId();
     if (!await this._isAllowed(recordId)) {
       throw createError(404, `The ${this._model.name} #${recordId} does not exist.`);
     }
@@ -49,6 +50,27 @@ class ResourceUpdater {
 
       throw error;
     }
+  }
+
+  // The record the URL names. A body id may only repeat it, and a caller that passes
+  // no record id falls back to the body's, as long as it is a single value.
+  _getRecordId() {
+    const { recordId } = this._params;
+    const bodyId = this._record._id;
+    const isSingleValue = (id) => ['string', 'number'].includes(typeof id) || isObjectId(id);
+
+    if (bodyId !== undefined && !isSingleValue(bodyId)) {
+      throw createError(400, 'The record id must be a single value.');
+    }
+    if (recordId === undefined || recordId === null) {
+      if (bodyId === undefined) throw createError(400, 'The record id is missing.');
+      return bodyId;
+    }
+    if (bodyId !== undefined && String(bodyId) !== String(recordId)) {
+      throw createError(400, 'The record id in the body does not match the URL.');
+    }
+
+    return recordId;
   }
 
   /**

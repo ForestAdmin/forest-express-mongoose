@@ -1,8 +1,10 @@
 import _ from 'lodash';
+import createError from 'http-errors';
 import Interface, { BaseFiltersParser, BaseOperatorDateParser, SchemaUtils } from 'forest-express';
 import { NoMatchingOperatorError, InvalidFiltersFormatError } from './errors';
 import utils from '../utils/schema';
 import Flattener from './flattener';
+import { isObjectId } from '../utils/object-id';
 
 const AGGREGATOR_OPERATORS = ['and', 'or'];
 
@@ -38,7 +40,17 @@ function FiltersParser(model, timezone, options) {
 
     return typeof value === 'boolean' ? value : null;
   };
+  // An object here would reach the query as an operator rather than a value to compare.
+  const refuseObject = (value) => {
+    if (value !== null && typeof value === 'object' && !isObjectId(value)) {
+      throw createError(400, 'A filter value on this field must be a single value.');
+    }
+    return value;
+  };
+  const parseString = (value) => refuseObject(value);
   const parseObjectId = (value) => {
+    refuseObject(value);
+
     // This fix issue where using aggregation pipeline, mongoose does not
     // automatically cast 'looking like' string value to ObjectId
     // CF Github Issue https://github.com/Automattic/mongoose/issues/1399
@@ -103,6 +115,10 @@ function FiltersParser(model, timezone, options) {
       case 'ObjectId':
       case mongooseTypes.ObjectId:
         return parseObjectId;
+      case 'String':
+      case String:
+      case mongooseTypes.String:
+        return parseString;
       default: return parseOther;
     }
   };
