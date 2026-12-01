@@ -298,8 +298,15 @@ describe('service > filters-parser', () => {
   describe('with an object value on a text or ObjectId field', () => {
     it.each([
       ['a text', 'String'],
+      ['a text', String],
+      ['a text', schemaTypes.String],
+      ['a text', 'string'],
       ['an ObjectId', 'ObjectId'],
-    ])('answers 400 on %s field', (_, type) => {
+      ['an ObjectId', schemaTypes.ObjectId],
+      ['an ObjectId', ObjectId],
+      ['an ObjectId', 'objectId'],
+      ['an ObjectId', 'ObjectID'],
+    ])('answers 400 on %s field declared as %p', (_, type) => {
       expect.assertions(1);
 
       expect(() => defaultParser.getParserForType(type)({ $exists: true }))

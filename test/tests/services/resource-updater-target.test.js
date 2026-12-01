@@ -142,6 +142,18 @@ describe('services > resource-updater > the record it updates', () => {
       expect(await updater.perform()).toMatchObject({ _id: own._id, body: 'edited' });
     });
 
+    it('answers 400 and changes nothing when the body carries no id either', async () => {
+      expect.assertions(2);
+
+      const updater = new ResourceUpdater(NoteModel, { timezone }, { body: 'edited' }, user);
+
+      await expect(updater.perform()).rejects.toMatchObject({ status: 400 });
+      expect(await bodies(NoteModel)).toStrictEqual([
+        [String(other._id), 'theirs'],
+        [String(own._id), 'mine'],
+      ]);
+    });
+
     it.each([
       ['an ObjectId', () => NoteModel, () => ({ $exists: true })],
       ['a text', () => LabelModel, () => ({ $in: ['0target', 'a1'] })],

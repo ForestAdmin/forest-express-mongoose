@@ -96,6 +96,10 @@ function FiltersParser(model, timezone, options) {
     };
   };
 
+  // Other ways mongoose accepts to declare a text or ObjectId path: values keep their form.
+  const isOtherTextOrObjectIdType = (type) => type === options.Mongoose.Types.ObjectId
+    || (typeof type === 'string' && ['string', 'objectid'].includes(type.toLowerCase()));
+
   this.getParserForType = (type) => {
     const mongooseTypes = options.Mongoose.Schema.Types;
 
@@ -119,7 +123,7 @@ function FiltersParser(model, timezone, options) {
       case String:
       case mongooseTypes.String:
         return parseString;
-      default: return parseOther;
+      default: return isOtherTextOrObjectIdType(type) ? refuseObject : parseOther;
     }
   };
 
