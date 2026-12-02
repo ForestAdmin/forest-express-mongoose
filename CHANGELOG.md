@@ -1,3 +1,10 @@
+## [9.6.13](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.6.12...v9.6.13) (2026-12-02)
+
+
+### Bug Fixes
+
+* **filters:** read number filter values as mongoose casts them ([#1138](https://github.com/ForestAdmin/forest-express-mongoose/issues/1138)) ([4d3a01b](https://github.com/ForestAdmin/forest-express-mongoose/commit/4d3a01b84ee794e70962e924642f7b92c1120457))
+
 ## [9.6.12](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.6.11...v9.6.12) (2026-12-01)
 
 
