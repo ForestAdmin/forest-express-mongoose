@@ -94,6 +94,7 @@ describe('services > resource-updater > the record it updates', () => {
   it.each([
     ['an object', () => ({ $exists: true })],
     ['another record id', () => String(other._id)],
+    ['an object shaped like an ObjectId', () => ({ _bsontype: 'ObjectId', toString: 1 })],
   ])('answers 400 and changes nothing when the body id is %s', async (_, bodyId) => {
     expect.assertions(2);
 
@@ -157,6 +158,7 @@ describe('services > resource-updater > the record it updates', () => {
     it.each([
       ['an ObjectId', () => NoteModel, () => ({ $exists: true })],
       ['a text', () => LabelModel, () => ({ $in: ['0target', 'a1'] })],
+      ['an ObjectId', () => NoteModel, () => ({ _bsontype: 'ObjectId', id: 'aaaaaaaaaaaa' })],
     ])('answers 400 and changes nothing when the body id of %s key is an object', async (_, model, bodyId) => {
       expect.assertions(2);
 
