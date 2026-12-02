@@ -8,10 +8,29 @@ const AGGREGATOR_OPERATORS = ['and', 'or'];
 
 const { FLATTEN_SEPARATOR } = Flattener;
 
+// Read as mongoose casts a record id, so a scope count and a findById agree on the record.
+// Number reads a string the same way, for a mongoose older than 5.4 that has no cast().
+function buildNumberParser(Mongoose) {
+  const { Number: MongooseNumber } = Mongoose.Schema.Types;
+  const castNumber = typeof MongooseNumber.cast === 'function' ? MongooseNumber.cast() : Number;
+
+  return (value) => {
+    // A blank or boolean value names no number, as it did under parseInt.
+    const isBlank = typeof value === 'string' && value.trim() === '';
+    if (value === null || isBlank || typeof value === 'boolean') return NaN;
+    try {
+      return castNumber(value);
+    } catch (error) {
+      // A value mongoose refuses matches no record, as parseInt's NaN did.
+      return NaN;
+    }
+  };
+}
+
 function FiltersParser(model, timezone, options) {
   const modelSchema = Interface.Schemas.schemas[utils.getModelName(model)];
 
-  const parseInteger = (value) => Number.parseInt(value, 10);
+  const parseNumber = buildNumberParser(options.Mongoose);
   const parseDate = (value) => new Date(value);
   const parseBoolean = (value) => {
     if (['true', 'yes', '1'].includes(value)) { return true; }
@@ -72,7 +91,7 @@ function FiltersParser(model, timezone, options) {
       case 'Number':
       case Number:
       case mongooseTypes.Number:
-        return parseInteger;
+        return parseNumber;
       case 'Date':
       case Date:
       case mongooseTypes.Date:
