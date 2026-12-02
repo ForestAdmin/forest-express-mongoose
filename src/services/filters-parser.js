@@ -1,4 +1,5 @@
 import _ from 'lodash';
+import createError from 'http-errors';
 import Interface, { BaseFiltersParser, BaseOperatorDateParser, SchemaUtils } from 'forest-express';
 import { NoMatchingOperatorError, InvalidFiltersFormatError } from './errors';
 import utils from '../utils/schema';
@@ -38,7 +39,18 @@ function FiltersParser(model, timezone, options) {
 
     return typeof value === 'boolean' ? value : null;
   };
+  // An object here would reach the query as an operator rather than a value to compare.
+  // Only a real ObjectId passes: a JSON object can carry the same `_bsontype`.
+  const refuseObject = (value) => {
+    if (value !== null && typeof value === 'object' && !(value instanceof options.Mongoose.Types.ObjectId)) {
+      throw createError(400, 'A filter value on this field must be a single value.');
+    }
+    return value;
+  };
+  const parseString = (value) => refuseObject(value);
   const parseObjectId = (value) => {
+    refuseObject(value);
+
     // This fix issue where using aggregation pipeline, mongoose does not
     // automatically cast 'looking like' string value to ObjectId
     // CF Github Issue https://github.com/Automattic/mongoose/issues/1399
@@ -84,6 +96,10 @@ function FiltersParser(model, timezone, options) {
     };
   };
 
+  // Other ways mongoose accepts to declare a text or ObjectId path: values keep their form.
+  const isOtherTextOrObjectIdType = (type) => type === options.Mongoose.Types.ObjectId
+    || (typeof type === 'string' && ['string', 'objectid'].includes(type.toLowerCase()));
+
   this.getParserForType = (type) => {
     const mongooseTypes = options.Mongoose.Schema.Types;
 
@@ -103,7 +119,11 @@ function FiltersParser(model, timezone, options) {
       case 'ObjectId':
       case mongooseTypes.ObjectId:
         return parseObjectId;
-      default: return parseOther;
+      case 'String':
+      case String:
+      case mongooseTypes.String:
+        return parseString;
+      default: return isOtherTextOrObjectIdType(type) ? refuseObject : parseOther;
     }
   };
 
