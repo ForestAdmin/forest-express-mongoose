@@ -1,3 +1,10 @@
+## [9.6.14](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.6.13...v9.6.14) (2026-12-02)
+
+
+### Bug Fixes
+
+* **update:** update the record the URL names ([#1139](https://github.com/ForestAdmin/forest-express-mongoose/issues/1139)) ([1c7fcad](https://github.com/ForestAdmin/forest-express-mongoose/commit/1c7fcad7ea74555dbd8ca3a34a2d350f475597aa))
+
 ## [9.6.13](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.6.12...v9.6.13) (2026-12-02)
 
 
