@@ -313,6 +313,13 @@ describe('service > filters-parser', () => {
         .toThrow(expect.objectContaining({ status: 400 }));
     });
 
+    it.each(['String', 'ObjectId'])('answers 400 on a %s field when the object names a BSON type', (type) => {
+      expect.assertions(1);
+
+      expect(() => defaultParser.getParserForType(type)({ _bsontype: 'ObjectId', $ne: null }))
+        .toThrow(expect.objectContaining({ status: 400 }));
+    });
+
     it('still reads an ObjectId instance on an ObjectId field', () => {
       expect.assertions(1);
 

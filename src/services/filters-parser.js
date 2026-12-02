@@ -4,7 +4,6 @@ import Interface, { BaseFiltersParser, BaseOperatorDateParser, SchemaUtils } fro
 import { NoMatchingOperatorError, InvalidFiltersFormatError } from './errors';
 import utils from '../utils/schema';
 import Flattener from './flattener';
-import { isObjectId } from '../utils/object-id';
 
 const AGGREGATOR_OPERATORS = ['and', 'or'];
 
@@ -41,8 +40,9 @@ function FiltersParser(model, timezone, options) {
     return typeof value === 'boolean' ? value : null;
   };
   // An object here would reach the query as an operator rather than a value to compare.
+  // Only a real ObjectId passes: a JSON object can carry the same `_bsontype`.
   const refuseObject = (value) => {
-    if (value !== null && typeof value === 'object' && !isObjectId(value)) {
+    if (value !== null && typeof value === 'object' && !(value instanceof options.Mongoose.Types.ObjectId)) {
       throw createError(400, 'A filter value on this field must be a single value.');
     }
     return value;
