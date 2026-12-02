@@ -91,6 +91,23 @@ describe('services > resource-updater > the record it updates', () => {
     expect(await updater.perform()).toMatchObject({ _id: own._id, body: 'edited' });
   });
 
+  it('updates the record the URL names when the body repeats its id as an ObjectId', async () => {
+    expect.assertions(2);
+
+    const updater = new ResourceUpdater(
+      NoteModel,
+      { timezone, recordId: String(own._id) },
+      { _id: own._id, body: 'edited' },
+      user,
+    );
+
+    expect(await updater.perform()).toMatchObject({ _id: own._id, body: 'edited' });
+    expect(await bodies(NoteModel)).toStrictEqual([
+      [String(other._id), 'theirs'],
+      [String(own._id), 'edited'],
+    ]);
+  });
+
   it.each([
     ['an object', () => ({ $exists: true })],
     ['another record id', () => String(other._id)],
@@ -141,6 +158,18 @@ describe('services > resource-updater > the record it updates', () => {
       );
 
       expect(await updater.perform()).toMatchObject({ _id: own._id, body: 'edited' });
+    });
+
+    it('updates the record its body id names when that id is an ObjectId', async () => {
+      expect.assertions(2);
+
+      const updater = new ResourceUpdater(NoteModel, { timezone }, { _id: own._id, body: 'edited' }, user);
+
+      expect(await updater.perform()).toMatchObject({ _id: own._id, body: 'edited' });
+      expect(await bodies(NoteModel)).toStrictEqual([
+        [String(other._id), 'theirs'],
+        [String(own._id), 'edited'],
+      ]);
     });
 
     it('answers 400 and changes nothing when the body carries no id either', async () => {
