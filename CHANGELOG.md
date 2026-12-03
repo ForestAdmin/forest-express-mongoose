@@ -1,3 +1,10 @@
+## [9.6.15](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.6.14...v9.6.15) (2026-12-03)
+
+
+### Bug Fixes
+
+* **deps:** bump forest-express to 10.10.3 ([#1140](https://github.com/ForestAdmin/forest-express-mongoose/issues/1140)) ([924dfee](https://github.com/ForestAdmin/forest-express-mongoose/commit/924dfee8cbb1aed12cf1b03684fbf013af581a27))
+
 ## [9.6.14](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.6.13...v9.6.14) (2026-12-02)
 
 
