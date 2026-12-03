@@ -6,10 +6,11 @@ const ResourcesGetter = require('./resources-getter');
 const redactRelatedRecords = require('./related-record-scopes').default;
 
 class ResourceGetter {
-  constructor(model, params, user) {
+  constructor(model, params, user, { redactRelatedRecords: redact = true } = {}) {
     this._model = model;
     this._params = params;
     this._user = user;
+    this._redactRelatedRecords = redact;
   }
 
   _handlePopulate(query) {
@@ -30,7 +31,7 @@ class ResourceGetter {
       record = await query.lean().exec();
     }
 
-    if (record) {
+    if (record && this._redactRelatedRecords) {
       await redactRelatedRecords(this._model, [record], this._user, this._params.timezone);
     }
 

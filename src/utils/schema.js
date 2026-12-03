@@ -11,6 +11,9 @@ exports.getReferenceCollectionName = (reference) => reference.split('.')[0];
 
 exports.getModelName = (model) => model.modelName;
 
+// The references a query joins and serves as related documents.
+exports.isJoinedReference = (field) => !!field.reference && !field.isVirtual && !field.integration;
+
 // TODO: Remove nameOld attribute once the lianas versions older than 2.0.0 are minority
 exports.getModelNameOld = (model) => model.collection.name.replace(' ', '');
 

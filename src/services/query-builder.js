@@ -50,7 +50,7 @@ class QueryBuilder {
   }
 
   addJoinToQuery(field, joinQuery) {
-    if (field.reference && !field.isVirtual && !field.integration) {
+    if (utils.isJoinedReference(field)) {
       if (QueryBuilder._joinAlreadyExists(field, joinQuery)) return this;
 
       const referencedKey = utils.getReferenceField(field.reference);

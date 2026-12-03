@@ -5,6 +5,8 @@ import mongooseConnect from '../../utils/mongoose-connect';
 import ResourcesGetter from '../../../src/services/resources-getter';
 import ResourceGetter from '../../../src/services/resource-getter';
 import HasManyGetter from '../../../src/services/has-many-getter';
+import ResourceCreator from '../../../src/services/resource-creator';
+import ResourceUpdater from '../../../src/services/resource-updater';
 
 const user = { renderingId: 1, id: 7 };
 const options = { Mongoose: mongoose, connections: { mongoose } };
@@ -16,8 +18,10 @@ const IN_SCOPE_TX = '61224d776a326fb40f000011';
 const OUT_OF_SCOPE_TX = '61224d776a326fb40f000012';
 const NO_BENEFICIARY_TX = '61224d776a326fb40f000013';
 const ACCOUNT_ID = '61224d776a326fb40f000021';
+const CREATED_TX = '61224d776a326fb40f000014';
 
 const CUSTOMER_SCOPE = { field: 'country', operator: 'equal', value: 'FR' };
+const AS_STORED = { redactRelatedRecords: false };
 
 const listParams = {
   fields: { RrsTransaction: '_id,amount,beneficiary' },
@@ -43,7 +47,7 @@ describe('service > related records scope', () => {
           primaryKeys: ['_id'],
           searchFields: [],
           fields: [
-            { field: '_id', type: 'String' },
+            { field: '_id', type: 'String', isRequired: true },
             { field: 'amount', type: 'Number' },
             { field: 'beneficiary', type: 'String', reference: 'RrsCustomer._id' },
           ],
@@ -227,6 +231,20 @@ describe('service > related records scope', () => {
       expect(appliesSpy).not.toHaveBeenCalled();
     });
 
+    it('serves related records as stored when the caller asks for them as stored', async () => {
+      expect.assertions(1);
+
+      const [records] = await new ResourcesGetter(
+        TransactionModel, options, listParams, user, AS_STORED,
+      ).perform();
+
+      expect(beneficiaries(records)).toStrictEqual([
+        [IN_SCOPE_TX, 'Alice'],
+        [OUT_OF_SCOPE_TX, 'Bob'],
+        [NO_BENEFICIARY_TX, null],
+      ]);
+    });
+
     it('counts every row, those whose related record is served empty included', async () => {
       expect.assertions(1);
 
@@ -265,6 +283,70 @@ describe('service > related records scope', () => {
         country: 'FR',
         __v: 0,
       });
+    });
+  });
+
+  describe('when getting one record as stored', () => {
+    it('serves the related record as stored', async () => {
+      expect.assertions(1);
+
+      const record = await new ResourceGetter(
+        TransactionModel, { timezone, recordId: OUT_OF_SCOPE_TX }, user, AS_STORED,
+      ).perform();
+
+      expect(record.beneficiary.name).toBe('Bob');
+    });
+  });
+
+  describe('when updating a record', () => {
+    const update = (redaction) => new ResourceUpdater(
+      TransactionModel, { timezone, recordId: OUT_OF_SCOPE_TX }, { amount: 20 }, user, redaction,
+    ).perform();
+
+    it('serves empty the related record of the updated record outside its collection scope', async () => {
+      expect.assertions(1);
+
+      const record = await update();
+
+      expect(record.beneficiary).toBeNull();
+    });
+
+    it('serves the related record as stored when the caller asks for it as stored', async () => {
+      expect.assertions(1);
+
+      const record = await update(AS_STORED);
+
+      expect(record.beneficiary.name).toBe('Bob');
+    });
+  });
+
+  describe('when creating a record', () => {
+    const create = async (redaction) => {
+      const record = await new ResourceCreator(
+        TransactionModel,
+        { timezone },
+        { _id: CREATED_TX, amount: 40, beneficiary: OUT_OF_SCOPE_ID },
+        user,
+        redaction,
+      ).perform();
+      await TransactionModel.deleteOne({ _id: record._id });
+      return record;
+    };
+
+    it('serves empty the related record of the created record outside its collection scope', async () => {
+      expect.assertions(1);
+
+      const record = await create();
+
+      expect(record.beneficiary).toBeNull();
+    });
+
+    it('serves the related record as stored when the caller asks for it as stored', async () => {
+      expect.assertions(1);
+
+      const record = await create(AS_STORED);
+
+      expect(record.beneficiary.name).toBe('Bob');
     });
   });
 

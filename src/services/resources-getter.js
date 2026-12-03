@@ -6,11 +6,13 @@ import getScopedParams from '../utils/scopes';
 import redactRelatedRecords from './related-record-scopes';
 
 class ResourcesGetter {
-  constructor(model, opts, params, user) {
+  // Customer code passes `{ redactRelatedRecords: false }` to read related records as stored.
+  constructor(model, opts, params, user, { redactRelatedRecords: redact = true } = {}) {
     this._model = model;
     this._opts = { Mongoose: this._model.base, connections: this._model.base.connections };
     this._params = params;
     this._user = user;
+    this._redactRelatedRecords = redact;
   }
 
   _getSegment() {
@@ -63,7 +65,9 @@ class ResourcesGetter {
     await queryBuilder.joinAllReferences(jsonQuery);
 
     const records = await this._model.aggregate(jsonQuery);
-    await redactRelatedRecords(this._model, records, this._user, params.timezone);
+    if (this._redactRelatedRecords) {
+      await redactRelatedRecords(this._model, records, this._user, params.timezone);
+    }
     return [records, fieldsSearched];
   }
 

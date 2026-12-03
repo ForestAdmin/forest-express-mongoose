@@ -4,15 +4,16 @@ import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import Flattener from './flattener';
 import QueryBuilder from './query-builder';
+import { isObjectId } from '../utils/object-id';
 
 function isToOneReference(field) {
-  return field.reference && !field.isVirtual && !field.integration && !Array.isArray(field.type);
+  return utils.isJoinedReference(field) && !Array.isArray(field.type);
 }
 
 // A populated relation holds the related document, an unpopulated one its key.
 function keyOf(value, referencedKey) {
   if (value === null || value === undefined) return value;
-  if (typeof value !== 'object' || value._bsontype === 'ObjectId') return value;
+  if (typeof value !== 'object' || isObjectId(value)) return value;
   return value[referencedKey];
 }
 
