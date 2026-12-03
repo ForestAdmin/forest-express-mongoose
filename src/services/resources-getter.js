@@ -3,6 +3,7 @@ import Interface from 'forest-express';
 import QueryBuilder from './query-builder';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
+import redactRelatedRecords from './related-record-scopes';
 
 class ResourcesGetter {
   constructor(model, opts, params, user) {
@@ -62,6 +63,7 @@ class ResourcesGetter {
     await queryBuilder.joinAllReferences(jsonQuery);
 
     const records = await this._model.aggregate(jsonQuery);
+    await redactRelatedRecords(this._model, records, this._user, params.timezone);
     return [records, fieldsSearched];
   }
 
