@@ -103,7 +103,7 @@ class LineStatGetter {
     const params = await getScopedParams(this._params, this._model, this._user);
     const timezone = -parseInt(moment().tz(params.timezone).format('Z'), 10);
     const timezoneOffset = timezone * 60 * 60 * 1000;
-    const queryBuilder = new QueryBuilder(this._model, params, this._opts);
+    const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);
 
     const jsonQuery = await queryBuilder.getQueryWithFiltersAndJoins(null);
 

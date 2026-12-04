@@ -5,6 +5,7 @@ import getScopedParams from '../utils/scopes';
 import FiltersParser from './filters-parser';
 import SearchBuilder from './search-builder';
 import Flattener from './flattener';
+import redactRelatedRecords from './related-record-scopes';
 
 const OBJECTID_REGEXP = /^[0-9a-fA-F]{24}$/;
 
@@ -67,7 +68,7 @@ class HasManyGetter {
     }
 
     if (params.filters) {
-      const filtersParser = new FiltersParser(this._model, params.timezone, this._opts);
+      const filtersParser = new FiltersParser(this._model, params.timezone, this._opts, this._user);
       const newFilters = await filtersParser.replaceAllReferences(params.filters);
       const newFiltersString = JSON.stringify(newFilters);
       conditions.$and.push(await filtersParser.perform(newFiltersString));
@@ -130,6 +131,9 @@ class HasManyGetter {
 
     sortedChildRecords = _.slice(
       sortedChildRecords, this._getSkip(), this._getSkip() + this._getLimit(),
+    );
+    await redactRelatedRecords(
+      this._model, sortedChildRecords, this._user, this._params.timezone,
     );
 
     return [sortedChildRecords, fieldsSearched];

@@ -8,7 +8,7 @@ import ProjectionBuilder from './projection-builder';
 import Flattener from './flattener';
 
 class QueryBuilder {
-  constructor(model, params, opts) {
+  constructor(model, params, opts, user) {
     this._model = model;
     this._params = params;
     this._opts = opts;
@@ -17,7 +17,7 @@ class QueryBuilder {
     this._searchBuilder = new SearchBuilder(
       this._model, this._opts, this._params, this._schema.searchFields,
     );
-    this._filterParser = new FiltersParser(this._model, this._params.timezone, this._opts);
+    this._filterParser = new FiltersParser(this._model, this._params.timezone, this._opts, user);
     this._projectionBuilder = new ProjectionBuilder(this._schema);
   }
 
@@ -50,7 +50,7 @@ class QueryBuilder {
   }
 
   addJoinToQuery(field, joinQuery) {
-    if (field.reference && !field.isVirtual && !field.integration) {
+    if (utils.isJoinedReference(field)) {
       if (QueryBuilder._joinAlreadyExists(field, joinQuery)) return this;
 
       const referencedKey = utils.getReferenceField(field.reference);
