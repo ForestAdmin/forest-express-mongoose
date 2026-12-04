@@ -22,31 +22,13 @@ const warningFor = (collectionName, error) => (
 const { FLATTEN_SEPARATOR } = Flattener;
 
 // The condition an operator matching an empty related record becomes, so a related record its
-// scope hides matches it as it is served. Either key list answers it, so the shorter one is used.
-async function matchingHiddenAsEmpty(fieldName, operator, {
-  scope, query, keysOf, countOf,
-}) {
-  const visibleNotMatching = { $and: [scope, { $nor: [query] }] };
-  const hiddenOrMatching = { $nor: [visibleNotMatching] };
-
-  const [notMatchingCount, matchingCount] = await Promise.all([
-    countOf(visibleNotMatching), countOf(hiddenOrMatching),
-  ]);
-  if (matchingCount < notMatchingCount) {
-    const matching = { field: fieldName, operator: 'in', value: await keysOf(hiddenOrMatching) };
-    if (operator !== 'blank') return matching;
-
-    return {
-      aggregator: 'or',
-      conditions: [
-        { field: Flattener.unflattenFieldName(fieldName), operator: 'blank', value: null },
-        matching,
-      ],
-    };
-  }
-
+// scope hides matches it as it is served: the row's key is not among the visible related records
+// that fail the condition, which a reference to a deleted record passes too.
+async function matchingHiddenAsEmpty(fieldName, operator, { scope, query, keysOf }) {
   const notMatching = {
-    field: fieldName, operator: 'not_in', value: await keysOf(visibleNotMatching),
+    field: fieldName,
+    operator: 'not_in',
+    value: await keysOf({ $and: [scope, { $nor: [query] }] }),
   };
   if (operator === 'blank') return notMatching;
 
@@ -294,18 +276,19 @@ function FiltersParser(model, timezone, options, user) {
       value: condition.value,
       field: Flattener.unflattenFieldName(subFieldName),
     };
-    const query = await subModelFilterParser.perform(JSON.stringify(newCondition));
+    // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
+    const query = subModel.find().cast(
+      subModel,
+      await subModelFilterParser.perform(JSON.stringify(newCondition)),
+    );
     const keysOf = (subQuery) => FiltersParser.relatedKeys(field, subQuery, options);
-    const countOf = (subQuery) => FiltersParser.relatedCount(field, subQuery, options);
     const scope = user
       ? await FiltersParser.relatedScopeCondition(field, user, timezone, options)
       : null;
 
     // A related record the scope hides is matched as empty, as it is served.
     if (scope && OPERATORS_MATCHING_EMPTY.includes(condition.operator)) {
-      return matchingHiddenAsEmpty(fieldName, condition.operator, {
-        scope, query, keysOf, countOf,
-      });
+      return matchingHiddenAsEmpty(fieldName, condition.operator, { scope, query, keysOf });
     }
 
     const subModelIds = await keysOf(scope ? { $and: [query, scope] } : query);
@@ -363,19 +346,14 @@ FiltersParser.relatedScopeCondition = async (field, user, timezone, options) => 
 };
 
 // The keys of the related records matching `condition`, read without loading the records.
-// An aggregate matches the values as the filters parser built them, where `find` would cast them.
+// An aggregate matches a scope's values as the filters parser built them, as a scope on the
+// listed collection is matched, where `find` would cast them and throw on some.
 FiltersParser.relatedKeys = async (field, condition, options) => {
   const relatedModel = utils.getReferenceModel(options, field.reference);
   const referencedKey = utils.getReferenceField(field.reference);
   const records = await relatedModel
     .aggregate([{ $match: condition }, { $project: { [referencedKey]: 1 } }]);
   return records.map((record) => record[referencedKey]);
-};
-
-FiltersParser.relatedCount = async (field, condition, options) => {
-  const relatedModel = utils.getReferenceModel(options, field.reference);
-  const [result] = await relatedModel.aggregate([{ $match: condition }, { $count: 'count' }]);
-  return result ? result.count : 0;
 };
 
 /**

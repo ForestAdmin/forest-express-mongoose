@@ -19,9 +19,12 @@ const timezone = 'Europe/Paris';
 const IN_SCOPE_ID = '61224d776a326fb40f000001';
 const OUT_OF_SCOPE_ID = '61224d776a326fb40f000002';
 const UNREFERENCED_ID = '61224d776a326fb40f000003';
+const DELETED_ID = '61224d776a326fb40f000004';
+const SPONSOR_ID = '61224d776a326fb40f000031';
 const IN_SCOPE_TX = '61224d776a326fb40f000011';
 const OUT_OF_SCOPE_TX = '61224d776a326fb40f000012';
 const NO_BENEFICIARY_TX = '61224d776a326fb40f000013';
+const DANGLING_TX = '61224d776a326fb40f000015';
 const ACCOUNT_ID = '61224d776a326fb40f000021';
 const CREATED_TX = '61224d776a326fb40f000014';
 
@@ -69,6 +72,8 @@ describe('service > related records scope', () => {
             { field: 'name', type: 'String' },
             { field: 'country', type: 'String' },
             { field: 'referrer', type: 'String' },
+            { field: 'points', type: 'Number' },
+            { field: 'sponsor', type: 'String' },
           ],
         },
         RrsAccount: {
@@ -91,6 +96,8 @@ describe('service > related records scope', () => {
       name: { type: String },
       country: { type: String },
       referrer: { type: 'ObjectId' },
+      points: { type: Number },
+      sponsor: { type: mongoose.Types.ObjectId },
     }), 'rrs_customers');
     TransactionModel = mongoose.model('RrsTransaction', new mongoose.Schema({
       _id: { type: 'ObjectId' },
@@ -108,8 +115,12 @@ describe('service > related records scope', () => {
     ]);
     await Promise.all([
       loadFixture(CustomerModel, [
-        { _id: IN_SCOPE_ID, name: 'Alice', country: 'FR' },
-        { _id: OUT_OF_SCOPE_ID, name: 'Bob', country: 'DE' },
+        {
+          _id: IN_SCOPE_ID, name: 'Alice', country: 'FR', points: 10, sponsor: SPONSOR_ID,
+        },
+        {
+          _id: OUT_OF_SCOPE_ID, name: 'Bob', country: 'DE', points: 20,
+        },
         { _id: UNREFERENCED_ID, name: 'Carol', country: 'FR' },
       ]),
       loadFixture(TransactionModel, [
@@ -173,6 +184,8 @@ describe('service > related records scope', () => {
         _id: new mongoose.Types.ObjectId(IN_SCOPE_ID),
         name: 'Alice',
         country: 'FR',
+        points: 10,
+        sponsor: new mongoose.Types.ObjectId(SPONSOR_ID),
         __v: 0,
       });
     });
@@ -318,6 +331,8 @@ describe('service > related records scope', () => {
         _id: new mongoose.Types.ObjectId(IN_SCOPE_ID),
         name: 'Alice',
         country: 'FR',
+        points: 10,
+        sponsor: new mongoose.Types.ObjectId(SPONSOR_ID),
         __v: 0,
       });
     });
@@ -388,10 +403,10 @@ describe('service > related records scope', () => {
   });
 
   describe('when filtering on a field of a related record', () => {
-    const filtered = async (operator, value) => {
+    const filtered = async (operator, value, subField = 'name') => {
       const params = {
         ...listParams,
-        filters: JSON.stringify({ field: 'beneficiary:name', operator, value }),
+        filters: JSON.stringify({ field: `beneficiary:${subField}`, operator, value }),
       };
       const [records] = await new ResourcesGetter(TransactionModel, options, params, user)
         .perform();
@@ -423,6 +438,39 @@ describe('service > related records scope', () => {
         collectionName === 'RrsCustomer' ? { field: 'country', operator: 'equal', value: 'DE' } : null));
 
       expect(await filtered('blank', null)).toStrictEqual([IN_SCOPE_TX, NO_BENEFICIARY_TX]);
+    });
+
+    it.each([
+      ['more', { field: 'country', operator: 'equal', value: 'FR' }],
+      ['fewer', { field: 'country', operator: 'equal', value: 'DE' }],
+    ])('matches as blank a reference to a deleted related record when %s records are visible', async (_label, scope) => {
+      expect.assertions(1);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => (
+        collectionName === 'RrsCustomer' ? scope : null));
+      await TransactionModel.create({ _id: DANGLING_TX, amount: 40, beneficiary: DELETED_ID });
+
+      try {
+        expect(await filtered('blank', null)).toContain(DANGLING_TX);
+      } finally {
+        await TransactionModel.deleteOne({ _id: DANGLING_TX });
+      }
+    });
+
+    it('matches a list of numbers given as text on a field of a related record', async () => {
+      expect.assertions(1);
+
+      appliesSpy.mockResolvedValue(false);
+
+      expect(await filtered('in', '10,20', 'points')).toStrictEqual([IN_SCOPE_TX, OUT_OF_SCOPE_TX]);
+    });
+
+    it('matches an id given as text on a related field typed mongoose.Types.ObjectId', async () => {
+      expect.assertions(1);
+
+      appliesSpy.mockResolvedValue(false);
+
+      expect(await filtered('equal', SPONSOR_ID, 'sponsor')).toStrictEqual([IN_SCOPE_TX]);
     });
 
     it('matches a related record outside its collection scope as empty on a negated operator', async () => {
