@@ -4,8 +4,14 @@ import Interface, { BaseFiltersParser, BaseOperatorDateParser, SchemaUtils } fro
 import { NoMatchingOperatorError, InvalidFiltersFormatError } from './errors';
 import utils from '../utils/schema';
 import Flattener from './flattener';
+import getScopedParams from '../utils/scopes';
 
 const AGGREGATOR_OPERATORS = ['and', 'or'];
+
+// The operators an empty related record matches, so a related record its scope hides matches them.
+const OPERATORS_MATCHING_EMPTY = ['blank', 'not', 'not_equal', 'not_contains'];
+
+const MATCHES_NOTHING = { _id: { $in: [] } };
 
 const { FLATTEN_SEPARATOR } = Flattener;
 
@@ -28,7 +34,7 @@ function buildNumberParser(Mongoose) {
   };
 }
 
-function FiltersParser(model, timezone, options) {
+function FiltersParser(model, timezone, options, user) {
   const modelSchema = Interface.Schemas.schemas[utils.getModelName(model)];
 
   const parseNumber = buildNumberParser(options.Mongoose);
@@ -191,6 +197,8 @@ function FiltersParser(model, timezone, options) {
         return { $in: [null, ''] };
       case 'equal':
         return parseFct(value);
+      case 'not_in':
+        return { $nin: parseFct(value) };
       case 'in':
         return (Array.isArray(value))
           ? { $in: parseFct(value) }
@@ -247,8 +255,28 @@ function FiltersParser(model, timezone, options) {
     };
     const query = await subModelFilterParser.perform(JSON.stringify(newCondition));
     const [, referencedKey] = field.reference.split('.');
-    const subModelRecords = await subModel.find(query);
-    const subModelIds = subModelRecords.map((record) => record[referencedKey]);
+    const keysOf = async (subQuery) => (await subModel.find(subQuery))
+      .map((record) => record[referencedKey]);
+
+    const scope = await FiltersParser
+      .relatedScopeCondition(field, subModel, user, timezone, options);
+
+    // A related record the scope hides is matched as empty, as it is served.
+    if (scope && OPERATORS_MATCHING_EMPTY.includes(condition.operator)) {
+      const visibleNotMatching = {
+        field: fieldName,
+        operator: 'not_in',
+        value: await keysOf({ $and: [scope, { $nor: [query] }] }),
+      };
+      if (condition.operator === 'blank') return visibleNotMatching;
+
+      return {
+        aggregator: 'and',
+        conditions: [{ field: fieldName, operator: 'present', value: null }, visibleNotMatching],
+      };
+    }
+
+    const subModelIds = await keysOf(scope ? { $and: [query, scope] } : query);
 
     const resultCondition = {
       field: fieldName,
@@ -272,5 +300,33 @@ function FiltersParser(model, timezone, options) {
   this.replaceAllReferences = async (filtersString) => BaseFiltersParser
     .perform(filtersString, this.formatAggregationForReferences, this.formatConditionForReferences);
 }
+
+/**
+ * The condition a to-one related record must meet to be seen, when the server flags its
+ * collection's scope as applying to related records; null when nothing restricts it. A scope that
+ * cannot be checked lets no related record be seen, as the records it serves are then empty.
+ */
+FiltersParser.relatedScopeCondition = async (field, relatedModel, user, timezone, options) => {
+  if (!user || !utils.isToOneReference(field)) return null;
+
+  const collectionName = utils.getReferenceCollectionName(field.reference);
+  try {
+    if (!await Interface.scopeManager.scopeAppliesToRelatedRecords(user, collectionName)) {
+      return null;
+    }
+
+    const params = await getScopedParams({ timezone }, relatedModel, user);
+    if (!params.filters) return null;
+
+    const scopeParser = new FiltersParser(relatedModel, timezone, options);
+    const filters = await scopeParser.replaceAllReferences(params.filters);
+    return await scopeParser.perform(JSON.stringify(filters));
+  } catch (error) {
+    Interface.logger.warn(
+      `Related ${collectionName} records served empty, their scope could not be checked: ${error.message}`,
+    );
+    return MATCHES_NOTHING;
+  }
+};
 
 module.exports = FiltersParser;

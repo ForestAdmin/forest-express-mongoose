@@ -43,7 +43,7 @@ class ResourcesGetter {
     let fieldsSearched = null;
     const segment = await this._getSegmentCondition();
     const jsonQuery = [];
-    const queryBuilder = new QueryBuilder(this._model, params, this._opts);
+    const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);
 
     await queryBuilder.addFiltersAndJoins(jsonQuery, segment);
 
@@ -75,7 +75,7 @@ class ResourcesGetter {
     const params = await getScopedParams(this._params, this._model, this._user);
     const segment = await this._getSegmentCondition();
 
-    const queryBuilder = new QueryBuilder(this._model, params, this._opts);
+    const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);
     const jsonQuery = await queryBuilder.getQueryWithFiltersAndJoins(segment);
     queryBuilder.addCountToQuery(jsonQuery);
 

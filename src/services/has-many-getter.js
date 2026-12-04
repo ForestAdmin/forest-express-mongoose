@@ -68,7 +68,7 @@ class HasManyGetter {
     }
 
     if (params.filters) {
-      const filtersParser = new FiltersParser(this._model, params.timezone, this._opts);
+      const filtersParser = new FiltersParser(this._model, params.timezone, this._opts, this._user);
       const newFilters = await filtersParser.replaceAllReferences(params.filters);
       const newFiltersString = JSON.stringify(newFilters);
       conditions.$and.push(await filtersParser.perform(newFiltersString));

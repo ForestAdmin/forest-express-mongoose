@@ -1,3 +1,4 @@
+import _ from 'lodash';
 import mongoose from 'mongoose';
 import loadFixture from 'mongoose-fixture-loader';
 import Interface from 'forest-express';
@@ -7,6 +8,8 @@ import ResourceGetter from '../../../src/services/resource-getter';
 import HasManyGetter from '../../../src/services/has-many-getter';
 import ResourceCreator from '../../../src/services/resource-creator';
 import ResourceUpdater from '../../../src/services/resource-updater';
+import PieStatGetter from '../../../src/services/pie-stat-getter';
+import ValueStatGetter from '../../../src/services/value-stat-getter';
 
 const user = { renderingId: 1, id: 7 };
 const options = { Mongoose: mongoose, connections: { mongoose } };
@@ -347,6 +350,134 @@ describe('service > related records scope', () => {
       const record = await create(AS_STORED);
 
       expect(record.beneficiary.name).toBe('Bob');
+    });
+  });
+
+  describe('when filtering on a field of a related record', () => {
+    const filtered = async (operator, value) => {
+      const params = {
+        ...listParams,
+        filters: JSON.stringify({ field: 'beneficiary:name', operator, value }),
+      };
+      const [records] = await new ResourcesGetter(TransactionModel, options, params, user)
+        .perform();
+      return records.map((record) => String(record._id));
+    };
+
+    it('does not match a related record outside its collection scope on its hidden value', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('equal', 'Bob')).toStrictEqual([]);
+    });
+
+    it('matches a related record inside its collection scope', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('equal', 'Alice')).toStrictEqual([IN_SCOPE_TX]);
+    });
+
+    it('matches a related record outside its collection scope as blank', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('blank', null)).toStrictEqual([OUT_OF_SCOPE_TX, NO_BENEFICIARY_TX]);
+    });
+
+    it('matches a related record outside its collection scope as empty on a negated operator', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('not_equal', 'Bob')).toStrictEqual([IN_SCOPE_TX, OUT_OF_SCOPE_TX]);
+    });
+
+    it('does not count a row on the hidden value of its related record', async () => {
+      expect.assertions(1);
+
+      const params = {
+        ...listParams,
+        filters: JSON.stringify({ field: 'beneficiary:name', operator: 'equal', value: 'Bob' }),
+      };
+      const count = await new ResourcesGetter(TransactionModel, options, params, user).count();
+
+      expect(count).toBe(0);
+    });
+
+    it('matches the stored value when the related scope does not apply to related records', async () => {
+      expect.assertions(1);
+
+      appliesSpy.mockResolvedValue(false);
+
+      expect(await filtered('equal', 'Bob')).toStrictEqual([OUT_OF_SCOPE_TX]);
+    });
+
+    it('matches no related record and warns when its scope cannot be checked', async () => {
+      expect.assertions(2);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => {
+        if (collectionName === 'RrsCustomer') throw new Error('scope unavailable');
+        return null;
+      });
+
+      expect(await filtered('equal', 'Alice')).toStrictEqual([]);
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Related RrsCustomer records served empty, their scope could not be checked: scope unavailable',
+      );
+    });
+
+    it('does not match a hidden value in a has-many relation', async () => {
+      expect.assertions(1);
+
+      const params = {
+        recordId: ACCOUNT_ID,
+        associationName: 'transactions',
+        timezone,
+        page: { number: '1', size: '10' },
+        filters: JSON.stringify({ field: 'beneficiary:name', operator: 'equal', value: 'Bob' }),
+      };
+      const [records] = await new HasManyGetter(
+        AccountModel, TransactionModel, options, params, user,
+      ).perform();
+
+      expect(records).toStrictEqual([]);
+    });
+
+    it('does not sum a row on the hidden value of its related record in a value chart', async () => {
+      expect.assertions(1);
+
+      const params = {
+        timezone,
+        filter: { field: 'beneficiary:name', operator: 'equal', value: 'Bob' },
+      };
+      const result = await new ValueStatGetter(TransactionModel, params, options, user).perform();
+
+      expect(result).toStrictEqual({ value: { countCurrent: 0 } });
+    });
+  });
+
+  describe('when grouping a pie chart by a field of a related record', () => {
+    it('leaves out the rows whose related record is outside its collection scope', async () => {
+      expect.assertions(1);
+
+      const params = { timezone, groupByFieldName: 'beneficiary:name' };
+      const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+      expect(_.sortBy(result.value, 'key')).toStrictEqual([
+        { key: 'Alice', value: 1 },
+        { key: null, value: 1 },
+      ]);
+    });
+
+    it('keeps every row when the related scope does not apply to related records', async () => {
+      expect.assertions(1);
+
+      appliesSpy.mockResolvedValue(false);
+
+      const params = { timezone, groupByFieldName: 'beneficiary:name' };
+      const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+      expect(_.sortBy(result.value, 'key')).toStrictEqual([
+        { key: 'Alice', value: 1 },
+        { key: 'Bob', value: 1 },
+        { key: null, value: 1 },
+      ]);
     });
   });
 

@@ -6,10 +6,6 @@ import Flattener from './flattener';
 import QueryBuilder from './query-builder';
 import { isObjectId } from '../utils/object-id';
 
-function isToOneReference(field) {
-  return utils.isJoinedReference(field) && !Array.isArray(field.type);
-}
-
 // A populated relation holds the related document, an unpopulated one its key.
 function keyOf(value, referencedKey) {
   if (value === null || value === undefined) return value;
@@ -51,7 +47,7 @@ export default async function redactRelatedRecords(model, records, user, timezon
 
   const opts = { Mongoose: model.base, connections: model.base.connections };
 
-  await Promise.all(schema.fields.filter(isToOneReference).map(async (field) => {
+  await Promise.all(schema.fields.filter(utils.isToOneReference).map(async (field) => {
     const path = Flattener.unflattenFieldName(field.field);
     const referencedKey = utils.getReferenceField(field.reference);
     const collectionName = utils.getReferenceCollectionName(field.reference);
