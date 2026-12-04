@@ -18,6 +18,7 @@ const timezone = 'Europe/Paris';
 
 const IN_SCOPE_ID = '61224d776a326fb40f000001';
 const OUT_OF_SCOPE_ID = '61224d776a326fb40f000002';
+const UNREFERENCED_ID = '61224d776a326fb40f000003';
 const IN_SCOPE_TX = '61224d776a326fb40f000011';
 const OUT_OF_SCOPE_TX = '61224d776a326fb40f000012';
 const NO_BENEFICIARY_TX = '61224d776a326fb40f000013';
@@ -67,6 +68,7 @@ describe('service > related records scope', () => {
             { field: '_id', type: 'String' },
             { field: 'name', type: 'String' },
             { field: 'country', type: 'String' },
+            { field: 'referrer', type: 'String' },
           ],
         },
         RrsAccount: {
@@ -88,6 +90,7 @@ describe('service > related records scope', () => {
       _id: { type: 'ObjectId' },
       name: { type: String },
       country: { type: String },
+      referrer: { type: 'ObjectId' },
     }), 'rrs_customers');
     TransactionModel = mongoose.model('RrsTransaction', new mongoose.Schema({
       _id: { type: 'ObjectId' },
@@ -107,6 +110,7 @@ describe('service > related records scope', () => {
       loadFixture(CustomerModel, [
         { _id: IN_SCOPE_ID, name: 'Alice', country: 'FR' },
         { _id: OUT_OF_SCOPE_ID, name: 'Bob', country: 'DE' },
+        { _id: UNREFERENCED_ID, name: 'Carol', country: 'FR' },
       ]),
       loadFixture(TransactionModel, [
         {
@@ -171,6 +175,25 @@ describe('service > related records scope', () => {
         country: 'FR',
         __v: 0,
       });
+    });
+
+    it('applies a related scope testing an ObjectId field as blank', async () => {
+      expect.assertions(1);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => (
+        collectionName === 'RrsCustomer' ? {
+          aggregator: 'and',
+          conditions: [CUSTOMER_SCOPE, { field: 'referrer', operator: 'blank', value: null }],
+        } : null));
+
+      const [records] = await new ResourcesGetter(TransactionModel, options, listParams, user)
+        .perform();
+
+      expect(beneficiaries(records)).toStrictEqual([
+        [IN_SCOPE_TX, 'Alice'],
+        [OUT_OF_SCOPE_TX, null],
+        [NO_BENEFICIARY_TX, null],
+      ]);
     });
 
     it('asks whether the related collection scope applies to related records for the user', async () => {
@@ -391,6 +414,15 @@ describe('service > related records scope', () => {
       expect.assertions(1);
 
       expect(await filtered('blank', null)).toStrictEqual([OUT_OF_SCOPE_TX, NO_BENEFICIARY_TX]);
+    });
+
+    it('matches a related record outside its collection scope as blank when fewer records are visible than hidden', async () => {
+      expect.assertions(1);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => (
+        collectionName === 'RrsCustomer' ? { field: 'country', operator: 'equal', value: 'DE' } : null));
+
+      expect(await filtered('blank', null)).toStrictEqual([IN_SCOPE_TX, NO_BENEFICIARY_TX]);
     });
 
     it('matches a related record outside its collection scope as empty on a negated operator', async () => {

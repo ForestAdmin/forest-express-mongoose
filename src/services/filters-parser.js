@@ -13,11 +13,48 @@ const OPERATORS_MATCHING_EMPTY = ['blank', 'not', 'not_equal', 'not_contains'];
 
 const MATCHES_NOTHING = { _id: { $in: [] } };
 
+const VISIBLE_RELATED_RECORD = '__forestVisibleRelatedRecord';
+
 const warningFor = (collectionName, error) => (
   `Related ${collectionName} records served empty, their scope could not be checked: ${error.message}`
 );
 
 const { FLATTEN_SEPARATOR } = Flattener;
+
+// The condition an operator matching an empty related record becomes, so a related record its
+// scope hides matches it as it is served. Either key list answers it, so the shorter one is used.
+async function matchingHiddenAsEmpty(fieldName, operator, {
+  scope, query, keysOf, countOf,
+}) {
+  const visibleNotMatching = { $and: [scope, { $nor: [query] }] };
+  const hiddenOrMatching = { $nor: [visibleNotMatching] };
+
+  const [notMatchingCount, matchingCount] = await Promise.all([
+    countOf(visibleNotMatching), countOf(hiddenOrMatching),
+  ]);
+  if (matchingCount < notMatchingCount) {
+    const matching = { field: fieldName, operator: 'in', value: await keysOf(hiddenOrMatching) };
+    if (operator !== 'blank') return matching;
+
+    return {
+      aggregator: 'or',
+      conditions: [
+        { field: Flattener.unflattenFieldName(fieldName), operator: 'blank', value: null },
+        matching,
+      ],
+    };
+  }
+
+  const notMatching = {
+    field: fieldName, operator: 'not_in', value: await keysOf(visibleNotMatching),
+  };
+  if (operator === 'blank') return notMatching;
+
+  return {
+    aggregator: 'and',
+    conditions: [{ field: fieldName, operator: 'present', value: null }, notMatching],
+  };
+}
 
 // Read as mongoose casts a record id, so a scope count and a findById agree on the record.
 // Number reads a string the same way, for a mongoose older than 5.4 that has no cast().
@@ -259,23 +296,16 @@ function FiltersParser(model, timezone, options, user) {
     };
     const query = await subModelFilterParser.perform(JSON.stringify(newCondition));
     const keysOf = (subQuery) => FiltersParser.relatedKeys(field, subQuery, options);
+    const countOf = (subQuery) => FiltersParser.relatedCount(field, subQuery, options);
     const scope = user
       ? await FiltersParser.relatedScopeCondition(field, user, timezone, options)
       : null;
 
     // A related record the scope hides is matched as empty, as it is served.
     if (scope && OPERATORS_MATCHING_EMPTY.includes(condition.operator)) {
-      const visibleNotMatching = {
-        field: fieldName,
-        operator: 'not_in',
-        value: await keysOf({ $and: [scope, { $nor: [query] }] }),
-      };
-      if (condition.operator === 'blank') return visibleNotMatching;
-
-      return {
-        aggregator: 'and',
-        conditions: [{ field: fieldName, operator: 'present', value: null }, visibleNotMatching],
-      };
+      return matchingHiddenAsEmpty(fieldName, condition.operator, {
+        scope, query, keysOf, countOf,
+      });
     }
 
     const subModelIds = await keysOf(scope ? { $and: [query, scope] } : query);
@@ -333,11 +363,19 @@ FiltersParser.relatedScopeCondition = async (field, user, timezone, options) => 
 };
 
 // The keys of the related records matching `condition`, read without loading the records.
+// An aggregate matches the values as the filters parser built them, where `find` would cast them.
 FiltersParser.relatedKeys = async (field, condition, options) => {
   const relatedModel = utils.getReferenceModel(options, field.reference);
   const referencedKey = utils.getReferenceField(field.reference);
-  const records = await relatedModel.find(condition, { [referencedKey]: 1 }).lean();
+  const records = await relatedModel
+    .aggregate([{ $match: condition }, { $project: { [referencedKey]: 1 } }]);
   return records.map((record) => record[referencedKey]);
+};
+
+FiltersParser.relatedCount = async (field, condition, options) => {
+  const relatedModel = utils.getReferenceModel(options, field.reference);
+  const [result] = await relatedModel.aggregate([{ $match: condition }, { $count: 'count' }]);
+  return result ? result.count : 0;
 };
 
 /**
@@ -360,6 +398,39 @@ FiltersParser.visibleRelatedKeys = async (field, user, timezone, options, amongK
     Interface.logger.warn(warningFor(utils.getReferenceCollectionName(field.reference), error));
     return [];
   }
+};
+
+/**
+ * The stages leaving out of an aggregate the rows whose related record the user may not see, the
+ * rows with no related record kept; null when nothing restricts them. The scope is matched in a
+ * lookup rather than through a list of visible keys, which a large collection would overflow.
+ */
+FiltersParser.visibleRelatedRowsStages = async (field, user, timezone, options) => {
+  const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
+  if (!scope) return null;
+
+  const path = Flattener.unflattenFieldName(field.field);
+  if (scope === MATCHES_NOTHING) return [{ $match: { [path]: null } }];
+
+  const relatedModel = utils.getReferenceModel(options, field.reference);
+  const referencedKey = utils.getReferenceField(field.reference);
+  return [
+    {
+      $lookup: {
+        from: relatedModel.collection.name,
+        let: { relatedKey: `$${path}` },
+        pipeline: [
+          { $match: { $expr: { $eq: [`$${referencedKey}`, '$$relatedKey'] } } },
+          { $match: scope },
+          { $limit: 1 },
+          { $project: { _id: 1 } },
+        ],
+        as: VISIBLE_RELATED_RECORD,
+      },
+    },
+    { $match: { $or: [{ [path]: null }, { [VISIBLE_RELATED_RECORD]: { $ne: [] } }] } },
+    { $project: { [VISIBLE_RELATED_RECORD]: 0 } },
+  ];
 };
 
 module.exports = FiltersParser;
