@@ -10,6 +10,7 @@ import ResourceCreator from '../../../src/services/resource-creator';
 import ResourceUpdater from '../../../src/services/resource-updater';
 import PieStatGetter from '../../../src/services/pie-stat-getter';
 import ValueStatGetter from '../../../src/services/value-stat-getter';
+import LineStatGetter from '../../../src/services/line-stat-getter';
 
 const user = { renderingId: 1, id: 7 };
 const options = { Mongoose: mongoose, connections: { mongoose } };
@@ -25,6 +26,7 @@ const CREATED_TX = '61224d776a326fb40f000014';
 
 const CUSTOMER_SCOPE = { field: 'country', operator: 'equal', value: 'FR' };
 const AS_STORED = { redactRelatedRecords: false };
+const PAID_AT = new Date('2026-11-10T10:00:00Z');
 
 const listParams = {
   fields: { RrsTransaction: '_id,amount,beneficiary' },
@@ -52,6 +54,7 @@ describe('service > related records scope', () => {
           fields: [
             { field: '_id', type: 'String', isRequired: true },
             { field: 'amount', type: 'Number' },
+            { field: 'paidAt', type: 'Date' },
             { field: 'beneficiary', type: 'String', reference: 'RrsCustomer._id' },
           ],
         },
@@ -89,6 +92,7 @@ describe('service > related records scope', () => {
     TransactionModel = mongoose.model('RrsTransaction', new mongoose.Schema({
       _id: { type: 'ObjectId' },
       amount: { type: Number },
+      paidAt: { type: Date },
       beneficiary: { type: 'ObjectId', ref: 'RrsCustomer' },
     }), 'rrs_transactions');
     AccountModel = mongoose.model('RrsAccount', new mongoose.Schema({
@@ -105,9 +109,15 @@ describe('service > related records scope', () => {
         { _id: OUT_OF_SCOPE_ID, name: 'Bob', country: 'DE' },
       ]),
       loadFixture(TransactionModel, [
-        { _id: IN_SCOPE_TX, amount: 10, beneficiary: IN_SCOPE_ID },
-        { _id: OUT_OF_SCOPE_TX, amount: 20, beneficiary: OUT_OF_SCOPE_ID },
-        { _id: NO_BENEFICIARY_TX, amount: 30, beneficiary: null },
+        {
+          _id: IN_SCOPE_TX, amount: 10, paidAt: PAID_AT, beneficiary: IN_SCOPE_ID,
+        },
+        {
+          _id: OUT_OF_SCOPE_TX, amount: 20, paidAt: PAID_AT, beneficiary: OUT_OF_SCOPE_ID,
+        },
+        {
+          _id: NO_BENEFICIARY_TX, amount: 30, paidAt: PAID_AT, beneficiary: null,
+        },
       ]),
       loadFixture(AccountModel, [
         { _id: ACCOUNT_ID, transactions: [IN_SCOPE_TX, OUT_OF_SCOPE_TX] },
@@ -268,6 +278,7 @@ describe('service > related records scope', () => {
       expect(record).toStrictEqual({
         _id: new mongoose.Types.ObjectId(OUT_OF_SCOPE_TX),
         amount: 20,
+        paidAt: PAID_AT,
         beneficiary: null,
         __v: 0,
       });
@@ -449,6 +460,47 @@ describe('service > related records scope', () => {
       const result = await new ValueStatGetter(TransactionModel, params, options, user).perform();
 
       expect(result).toStrictEqual({ value: { countCurrent: 0 } });
+    });
+  });
+
+  describe('when a chart filters on a field of a related record', () => {
+    const lineChart = (value) => new LineStatGetter(TransactionModel, {
+      timezone,
+      groupByFieldName: 'paidAt',
+      timeRange: 'Day',
+      filter: { field: 'beneficiary:name', operator: 'equal', value },
+    }, options, user).perform();
+
+    const pieChart = (value) => new PieStatGetter(TransactionModel, {
+      timezone,
+      groupByFieldName: 'amount',
+      filter: { field: 'beneficiary:name', operator: 'equal', value },
+    }, options, user).perform();
+
+    it('does not count a row on the hidden value of its related record in a line chart', async () => {
+      expect.assertions(1);
+
+      expect(await lineChart('Bob')).toStrictEqual({ value: [] });
+    });
+
+    it('counts a row whose related record is inside its collection scope in a line chart', async () => {
+      expect.assertions(1);
+
+      expect(await lineChart('Alice')).toStrictEqual({
+        value: [{ label: '10/11/2026', values: { value: 1 } }],
+      });
+    });
+
+    it('does not group a row on the hidden value of its related record in a pie chart', async () => {
+      expect.assertions(1);
+
+      expect(await pieChart('Bob')).toStrictEqual({ value: [] });
+    });
+
+    it('groups a row whose related record is inside its collection scope in a pie chart', async () => {
+      expect.assertions(1);
+
+      expect(await pieChart('Alice')).toStrictEqual({ value: [{ key: 10, value: 1 }] });
     });
   });
 

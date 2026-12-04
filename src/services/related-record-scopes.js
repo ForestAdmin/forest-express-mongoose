@@ -1,9 +1,8 @@
 import _ from 'lodash';
 import Interface from 'forest-express';
 import utils from '../utils/schema';
-import getScopedParams from '../utils/scopes';
 import Flattener from './flattener';
-import QueryBuilder from './query-builder';
+import FiltersParser from './filters-parser';
 import { isObjectId } from '../utils/object-id';
 
 // A populated relation holds the related document, an unpopulated one its key.
@@ -16,20 +15,6 @@ function keyOf(value, referencedKey) {
 function setPath(record, path, value) {
   if (typeof record.set === 'function') record.set(path, value);
   else _.set(record, path, value);
-}
-
-async function visibleKeys(relatedModel, referencedKey, keys, user, timezone) {
-  const params = await getScopedParams({ timezone }, relatedModel, user);
-  if (!params.filters) return null;
-
-  const opts = { Mongoose: relatedModel.base, connections: relatedModel.base.connections };
-  // The loaded keys are matched as stored, so no value goes through the filters parser cast.
-  const pipeline = [{ $match: { [referencedKey]: { $in: keys } } }];
-  await new QueryBuilder(relatedModel, params, opts).addFiltersAndJoins(pipeline);
-  pipeline.push({ $project: { [referencedKey]: 1 } });
-
-  const visible = await relatedModel.aggregate(pipeline);
-  return new Set(visible.map((record) => String(record[referencedKey])));
 }
 
 /**
@@ -50,7 +35,6 @@ export default async function redactRelatedRecords(model, records, user, timezon
   await Promise.all(schema.fields.filter(utils.isToOneReference).map(async (field) => {
     const path = Flattener.unflattenFieldName(field.field);
     const referencedKey = utils.getReferenceField(field.reference);
-    const collectionName = utils.getReferenceCollectionName(field.reference);
 
     const loaded = records.filter((record) => {
       const key = keyOf(_.get(record, path), referencedKey);
@@ -58,26 +42,15 @@ export default async function redactRelatedRecords(model, records, user, timezon
     });
     if (!loaded.length) return;
 
-    let visible;
-    try {
-      if (!await Interface.scopeManager.scopeAppliesToRelatedRecords(user, collectionName)) return;
+    const keys = _.uniqBy(
+      loaded.map((record) => keyOf(_.get(record, path), referencedKey)),
+      String,
+    );
+    const visibleKeys = await FiltersParser
+      .visibleRelatedKeys(field, user, timezone, opts, keys);
+    if (!visibleKeys) return;
 
-      const relatedModel = utils.getReferenceModel(opts, field.reference);
-      if (!relatedModel) throw new Error(`the model ${collectionName} is not loaded`);
-
-      const keys = _.uniqBy(
-        loaded.map((record) => keyOf(_.get(record, path), referencedKey)),
-        String,
-      );
-      visible = await visibleKeys(relatedModel, referencedKey, keys, user, timezone);
-      if (!visible) return;
-    } catch (error) {
-      Interface.logger.warn(
-        `Related ${collectionName} records served empty, their scope could not be checked: ${error.message}`,
-      );
-      visible = new Set();
-    }
-
+    const visible = new Set(visibleKeys.map(String));
     loaded
       .filter((record) => !visible.has(String(keyOf(_.get(record, path), referencedKey))))
       .forEach((record) => setPath(record, path, null));

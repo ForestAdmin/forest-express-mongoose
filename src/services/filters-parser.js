@@ -13,6 +13,10 @@ const OPERATORS_MATCHING_EMPTY = ['blank', 'not', 'not_equal', 'not_contains'];
 
 const MATCHES_NOTHING = { _id: { $in: [] } };
 
+const warningFor = (collectionName, error) => (
+  `Related ${collectionName} records served empty, their scope could not be checked: ${error.message}`
+);
+
 const { FLATTEN_SEPARATOR } = Flattener;
 
 // Read as mongoose casts a record id, so a scope count and a findById agree on the record.
@@ -254,12 +258,10 @@ function FiltersParser(model, timezone, options, user) {
       field: Flattener.unflattenFieldName(subFieldName),
     };
     const query = await subModelFilterParser.perform(JSON.stringify(newCondition));
-    const [, referencedKey] = field.reference.split('.');
-    const keysOf = async (subQuery) => (await subModel.find(subQuery))
-      .map((record) => record[referencedKey]);
-
-    const scope = await FiltersParser
-      .relatedScopeCondition(field, subModel, user, timezone, options);
+    const keysOf = (subQuery) => FiltersParser.relatedKeys(field, subQuery, options);
+    const scope = user
+      ? await FiltersParser.relatedScopeCondition(field, user, timezone, options)
+      : null;
 
     // A related record the scope hides is matched as empty, as it is served.
     if (scope && OPERATORS_MATCHING_EMPTY.includes(condition.operator)) {
@@ -306,14 +308,17 @@ function FiltersParser(model, timezone, options, user) {
  * collection's scope as applying to related records; null when nothing restricts it. A scope that
  * cannot be checked lets no related record be seen, as the records it serves are then empty.
  */
-FiltersParser.relatedScopeCondition = async (field, relatedModel, user, timezone, options) => {
-  if (!user || !utils.isToOneReference(field)) return null;
+FiltersParser.relatedScopeCondition = async (field, user, timezone, options) => {
+  if (!utils.isToOneReference(field)) return null;
 
   const collectionName = utils.getReferenceCollectionName(field.reference);
   try {
     if (!await Interface.scopeManager.scopeAppliesToRelatedRecords(user, collectionName)) {
       return null;
     }
+
+    const relatedModel = utils.getReferenceModel(options, field.reference);
+    if (!relatedModel) throw new Error(`the model ${collectionName} is not loaded`);
 
     const params = await getScopedParams({ timezone }, relatedModel, user);
     if (!params.filters) return null;
@@ -322,10 +327,38 @@ FiltersParser.relatedScopeCondition = async (field, relatedModel, user, timezone
     const filters = await scopeParser.replaceAllReferences(params.filters);
     return await scopeParser.perform(JSON.stringify(filters));
   } catch (error) {
-    Interface.logger.warn(
-      `Related ${collectionName} records served empty, their scope could not be checked: ${error.message}`,
-    );
+    Interface.logger.warn(warningFor(collectionName, error));
     return MATCHES_NOTHING;
+  }
+};
+
+// The keys of the related records matching `condition`, read without loading the records.
+FiltersParser.relatedKeys = async (field, condition, options) => {
+  const relatedModel = utils.getReferenceModel(options, field.reference);
+  const referencedKey = utils.getReferenceField(field.reference);
+  const records = await relatedModel.find(condition, { [referencedKey]: 1 }).lean();
+  return records.map((record) => record[referencedKey]);
+};
+
+/**
+ * The keys of the related records the user may see, among `amongKeys` when given; null when
+ * nothing restricts them. Lists, filters and charts all read visibility from here, so a related
+ * record is hidden the same way wherever it shows.
+ */
+FiltersParser.visibleRelatedKeys = async (field, user, timezone, options, amongKeys) => {
+  const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
+  if (!scope) return null;
+  if (scope === MATCHES_NOTHING) return [];
+
+  const referencedKey = utils.getReferenceField(field.reference);
+  const condition = amongKeys
+    ? { $and: [{ [referencedKey]: { $in: amongKeys } }, scope] }
+    : scope;
+  try {
+    return await FiltersParser.relatedKeys(field, condition, options);
+  } catch (error) {
+    Interface.logger.warn(warningFor(utils.getReferenceCollectionName(field.reference), error));
+    return [];
   }
 };
 

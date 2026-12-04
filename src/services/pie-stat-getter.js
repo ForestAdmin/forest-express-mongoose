@@ -24,17 +24,11 @@ class PieStatGetter {
 
   // A row whose related record the scope hides is left out, rather than grouped by a hidden value.
   async _leaveOutHiddenRelatedRecords(field, timezone, jsonQuery) {
-    const relatedModel = utils.getReferenceModel(this._opts, field.reference);
-    if (!relatedModel) return;
-
-    const scope = await FiltersParser
-      .relatedScopeCondition(field, relatedModel, this._user, timezone, this._opts);
-    if (!scope) return;
+    const visibleKeys = await FiltersParser
+      .visibleRelatedKeys(field, this._user, timezone, this._opts);
+    if (!visibleKeys) return;
 
     const path = Flattener.unflattenFieldName(field.field);
-    const referencedKey = utils.getReferenceField(field.reference);
-    const visibleKeys = (await relatedModel.find(scope)).map((record) => record[referencedKey]);
-
     jsonQuery.push({ $match: { $or: [{ [path]: null }, { [path]: { $in: visibleKeys } }] } });
   }
 
