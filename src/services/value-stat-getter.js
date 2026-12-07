@@ -11,7 +11,7 @@ class ValueStatGetter {
 
   async perform() {
     const params = await getScopedParams(this._params, this._model, this._user);
-    const queryBuilder = new QueryBuilder(this._model, params, this._opts);
+    const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);
 
     let sum = 1;
     if (params.aggregateFieldName) {

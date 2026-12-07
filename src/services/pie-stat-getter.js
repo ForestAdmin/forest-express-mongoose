@@ -4,6 +4,7 @@ import moment from 'moment';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
+import FiltersParser from './filters-parser';
 
 class PieStatGetter {
   constructor(model, params, opts, user) {
@@ -20,16 +21,24 @@ class PieStatGetter {
     return currentField.reference ? currentField : null;
   }
 
+  // A row whose related record the scope hides is left out, rather than grouped by a hidden value.
+  async _leaveOutHiddenRelatedRecords(field, timezone, jsonQuery) {
+    const stages = await FiltersParser
+      .visibleRelatedRowsStages(field, this._user, timezone, this._opts);
+    if (stages) jsonQuery.push(...stages);
+  }
+
   async perform() {
     const params = await getScopedParams(this._params, this._model, this._user);
     const field = _.find(this._schema.fields, { field: params.groupByFieldName });
-    const queryBuilder = new QueryBuilder(this._model, params, this._opts);
+    const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);
     const populateGroupByField = this._getReference(params.groupByFieldName);
     const groupByFieldName = populateGroupByField
       ? params.groupByFieldName.replace(':', '.') : params.groupByFieldName;
 
     const jsonQuery = await queryBuilder.getQueryWithFiltersAndJoins(null);
     if (populateGroupByField) {
+      await this._leaveOutHiddenRelatedRecords(populateGroupByField, params.timezone, jsonQuery);
       queryBuilder.addJoinToQuery(populateGroupByField, jsonQuery);
     }
 

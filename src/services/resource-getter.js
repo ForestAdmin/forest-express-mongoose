@@ -3,12 +3,14 @@ const Interface = require('forest-express');
 const createError = require('http-errors');
 const utils = require('../utils/schema');
 const ResourcesGetter = require('./resources-getter');
+const redactRelatedRecords = require('./related-record-scopes').default;
 
 class ResourceGetter {
-  constructor(model, params, user) {
+  constructor(model, params, user, { redactRelatedRecords: redact = true } = {}) {
     this._model = model;
     this._params = params;
     this._user = user;
+    this._redactRelatedRecords = redact;
   }
 
   _handlePopulate(query) {
@@ -27,6 +29,10 @@ class ResourceGetter {
       const query = this._model.findById(this._params.recordId);
       this._handlePopulate(query);
       record = await query.lean().exec();
+    }
+
+    if (record && this._redactRelatedRecords) {
+      await redactRelatedRecords(this._model, [record], this._user, this._params.timezone);
     }
 
     if (!record) {
