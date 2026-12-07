@@ -14,6 +14,7 @@ const OPERATORS_MATCHING_EMPTY = ['blank', 'not', 'not_equal', 'not_contains'];
 const MATCHES_NOTHING = { _id: { $in: [] } };
 
 const VISIBLE_RELATED_RECORD = '__forestVisibleRelatedRecord';
+const EXISTING_RELATED_RECORD = '__forestExistingRelatedRecord';
 
 const warningFor = (collectionName, error) => (
   `Related ${collectionName} records served empty, their scope could not be checked: ${error.message}`
@@ -380,7 +381,8 @@ FiltersParser.visibleRelatedKeys = async (field, user, timezone, options, amongK
 
 /**
  * The stages leaving out of an aggregate the rows whose related record the user may not see, the
- * rows with no related record kept; null when nothing restricts them. The scope is matched in a
+ * rows with no related record kept, a reference to a deleted record included; null when nothing
+ * restricts them. The scope is matched in a
  * lookup rather than through a list of visible keys, which a large collection would overflow.
  */
 FiltersParser.visibleRelatedRowsStages = async (field, user, timezone, options) => {
@@ -392,22 +394,33 @@ FiltersParser.visibleRelatedRowsStages = async (field, user, timezone, options) 
 
   const relatedModel = utils.getReferenceModel(options, field.reference);
   const referencedKey = utils.getReferenceField(field.reference);
+  const lookup = (as, restriction) => ({
+    $lookup: {
+      from: relatedModel.collection.name,
+      let: { relatedKey: `$${path}` },
+      pipeline: [
+        { $match: { $expr: { $eq: [`$${referencedKey}`, '$$relatedKey'] } } },
+        ...restriction,
+        { $limit: 1 },
+        { $project: { _id: 1 } },
+      ],
+      as,
+    },
+  });
+
   return [
+    lookup(EXISTING_RELATED_RECORD, []),
+    lookup(VISIBLE_RELATED_RECORD, [{ $match: scope }]),
     {
-      $lookup: {
-        from: relatedModel.collection.name,
-        let: { relatedKey: `$${path}` },
-        pipeline: [
-          { $match: { $expr: { $eq: [`$${referencedKey}`, '$$relatedKey'] } } },
-          { $match: scope },
-          { $limit: 1 },
-          { $project: { _id: 1 } },
+      $match: {
+        $or: [
+          { [path]: null },
+          { [EXISTING_RELATED_RECORD]: { $size: 0 } },
+          { [VISIBLE_RELATED_RECORD]: { $ne: [] } },
         ],
-        as: VISIBLE_RELATED_RECORD,
       },
     },
-    { $match: { $or: [{ [path]: null }, { [VISIBLE_RELATED_RECORD]: { $ne: [] } }] } },
-    { $project: { [VISIBLE_RELATED_RECORD]: 0 } },
+    { $project: { [EXISTING_RELATED_RECORD]: 0, [VISIBLE_RELATED_RECORD]: 0 } },
   ];
 };
 

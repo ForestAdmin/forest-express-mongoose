@@ -11,6 +11,7 @@ import ResourceUpdater from '../../../src/services/resource-updater';
 import PieStatGetter from '../../../src/services/pie-stat-getter';
 import ValueStatGetter from '../../../src/services/value-stat-getter';
 import LineStatGetter from '../../../src/services/line-stat-getter';
+import redactRelatedRecords from '../../../src/services/related-record-scopes';
 
 const user = { renderingId: 1, id: 7 };
 const options = { Mongoose: mongoose, connections: { mongoose } };
@@ -597,6 +598,24 @@ describe('service > related records scope', () => {
       ]);
     });
 
+    it('keeps in the empty group a row referencing a deleted related record', async () => {
+      expect.assertions(1);
+
+      await TransactionModel.create({ _id: DANGLING_TX, amount: 40, beneficiary: DELETED_ID });
+
+      try {
+        const params = { timezone, groupByFieldName: 'beneficiary:name' };
+        const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+        expect(_.sortBy(result.value, 'key')).toStrictEqual([
+          { key: 'Alice', value: 1 },
+          { key: null, value: 2 },
+        ]);
+      } finally {
+        await TransactionModel.deleteOne({ _id: DANGLING_TX });
+      }
+    });
+
     it('keeps every row when the related scope does not apply to related records', async () => {
       expect.assertions(1);
 
@@ -609,6 +628,32 @@ describe('service > related records scope', () => {
         { key: 'Alice', value: 1 },
         { key: 'Bob', value: 1 },
         { key: null, value: 1 },
+      ]);
+    });
+  });
+
+  describe('when the reference to a related record is immutable', () => {
+    it('serves empty a related record outside its collection scope', async () => {
+      expect.assertions(1);
+
+      Interface.Schemas.schemas.RrsLockedTransaction = {
+        ...Interface.Schemas.schemas.RrsTransaction, name: 'RrsLockedTransaction',
+      };
+      const LockedModel = mongoose.models.RrsLockedTransaction
+        || mongoose.model('RrsLockedTransaction', new mongoose.Schema({
+          _id: { type: 'ObjectId' },
+          amount: { type: Number },
+          beneficiary: { type: 'ObjectId', ref: 'RrsCustomer', immutable: true },
+        }), 'rrs_transactions');
+
+      const records = await LockedModel
+        .find({ _id: { $in: [IN_SCOPE_TX, OUT_OF_SCOPE_TX] } }).sort({ amount: 1 })
+        .populate('beneficiary');
+      await redactRelatedRecords(LockedModel, records, user, timezone);
+
+      expect(beneficiaries(records)).toStrictEqual([
+        [IN_SCOPE_TX, 'Alice'],
+        [OUT_OF_SCOPE_TX, null],
       ]);
     });
   });

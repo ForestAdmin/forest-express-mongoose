@@ -13,7 +13,8 @@ function keyOf(value, referencedKey) {
 }
 
 function setPath(record, path, value) {
-  if (typeof record.set === 'function') record.set(path, value);
+  // An immutable reference keeps its loaded value on a saved document unless told otherwise.
+  if (typeof record.set === 'function') record.set(path, value, { overwriteImmutable: true });
   else _.set(record, path, value);
 }
 
