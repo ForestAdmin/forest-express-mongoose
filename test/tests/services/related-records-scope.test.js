@@ -77,6 +77,7 @@ describe('service > related records scope', () => {
             { field: 'points', type: 'Number' },
             { field: 'sponsor', type: 'String' },
             { field: 'referredBy', type: 'String', reference: 'RrsCustomer._id' },
+            { field: 'meta@@@owner', type: 'String', reference: 'RrsCustomer._id' },
           ],
         },
         RrsAccount: {
@@ -102,6 +103,7 @@ describe('service > related records scope', () => {
       points: { type: Number },
       sponsor: { type: mongoose.Types.ObjectId },
       referredBy: { type: 'ObjectId' },
+      meta: { owner: { type: 'ObjectId' } },
     }), 'rrs_customers');
     TransactionModel = mongoose.model('RrsTransaction', new mongoose.Schema({
       _id: { type: 'ObjectId' },
@@ -488,6 +490,13 @@ describe('service > related records scope', () => {
         expect(await filtered('equal', OUT_OF_SCOPE_ID, 'referredBy')).toStrictEqual([]);
         expect(await filtered('present', null, 'referredBy')).toStrictEqual([]);
       });
+    });
+
+    it('refuses a filter on a flattened reference the related record holds', async () => {
+      expect.assertions(1);
+
+      await expect(filtered('equal', OUT_OF_SCOPE_ID, 'meta@@@owner'))
+        .rejects.toThrow("Field 'meta.owner' not found on collection 'RrsCustomer'");
     });
 
     it('matches a key the related record holds to a record inside its collection scope', async () => {

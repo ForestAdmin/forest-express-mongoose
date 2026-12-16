@@ -254,7 +254,7 @@ function FiltersParser(model, timezone, options, user) {
     };
     // A key the related record holds follows its own collection's scope, as on the listed record.
     const subCondition = await subModelFilterParser
-      .restrictReferenceKeyCondition(newCondition, newCondition.field);
+      .restrictReferenceKeyCondition(newCondition, subFieldName);
     // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
     const query = subModel.find().cast(
       subModel,
