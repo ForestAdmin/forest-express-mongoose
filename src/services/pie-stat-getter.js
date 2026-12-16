@@ -4,7 +4,7 @@ import moment from 'moment';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
-import FiltersParser from './filters-parser';
+import { visibleRelatedRowsStages } from './related-record-scopes';
 
 class PieStatGetter {
   constructor(model, params, opts, user) {
@@ -23,8 +23,7 @@ class PieStatGetter {
 
   // A row whose related record the scope hides is left out, rather than grouped by a hidden value.
   async _leaveOutHiddenRelatedRecords(field, timezone, jsonQuery) {
-    const stages = await FiltersParser
-      .visibleRelatedRowsStages(field, this._user, timezone, this._opts);
+    const stages = await visibleRelatedRowsStages(field, this._user, timezone, this._opts);
     if (stages) jsonQuery.push(...stages);
   }
 

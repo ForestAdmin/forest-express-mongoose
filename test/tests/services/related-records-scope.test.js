@@ -76,6 +76,7 @@ describe('service > related records scope', () => {
             { field: 'referrer', type: 'String' },
             { field: 'points', type: 'Number' },
             { field: 'sponsor', type: 'String' },
+            { field: 'referredBy', type: 'String', reference: 'RrsCustomer._id' },
           ],
         },
         RrsAccount: {
@@ -100,6 +101,7 @@ describe('service > related records scope', () => {
       referrer: { type: 'ObjectId' },
       points: { type: Number },
       sponsor: { type: mongoose.Types.ObjectId },
+      referredBy: { type: 'ObjectId' },
     }), 'rrs_customers');
     TransactionModel = mongoose.model('RrsTransaction', new mongoose.Schema({
       _id: { type: 'ObjectId' },
@@ -159,6 +161,16 @@ describe('service > related records scope', () => {
     jest.restoreAllMocks();
   });
 
+  // Alice, the related record in scope, holds a key to `referrerId` for the time of `run`.
+  const whileAliceReferredBy = async (referrerId, run) => {
+    await CustomerModel.updateOne({ _id: IN_SCOPE_ID }, { referredBy: referrerId });
+    try {
+      await run();
+    } finally {
+      await CustomerModel.updateOne({ _id: IN_SCOPE_ID }, { $unset: { referredBy: 1 } });
+    }
+  };
+
   const beneficiaries = (records) => records
     .map((record) => [String(record._id), record.beneficiary ? record.beneficiary.name : null]);
 
@@ -189,6 +201,29 @@ describe('service > related records scope', () => {
         points: 10,
         sponsor: new mongoose.Types.ObjectId(SPONSOR_ID),
         __v: 0,
+      });
+    });
+
+    it('empties the key a served related record holds to a record outside its collection scope', async () => {
+      expect.assertions(1);
+
+      await whileAliceReferredBy(OUT_OF_SCOPE_ID, async () => {
+        const [records] = await new ResourcesGetter(TransactionModel, options, listParams, user)
+          .perform();
+
+        expect(records[0].beneficiary.referredBy).toBeNull();
+      });
+    });
+
+    it('keeps the key a served related record holds to a record inside its collection scope', async () => {
+      expect.assertions(1);
+
+      await whileAliceReferredBy(UNREFERENCED_ID, async () => {
+        const [records] = await new ResourcesGetter(TransactionModel, options, listParams, user)
+          .perform();
+
+        expect(records[0].beneficiary.referredBy)
+          .toStrictEqual(new mongoose.Types.ObjectId(UNREFERENCED_ID));
       });
     });
 
@@ -340,6 +375,19 @@ describe('service > related records scope', () => {
     });
   });
 
+  describe('when getting one record whose related record holds a key', () => {
+    it('empties the key to a record outside its collection scope', async () => {
+      expect.assertions(1);
+
+      await whileAliceReferredBy(OUT_OF_SCOPE_ID, async () => {
+        const params = { recordId: IN_SCOPE_TX, timezone };
+        const record = await new ResourceGetter(TransactionModel, params, user).perform();
+
+        expect(record.beneficiary.referredBy).toBeNull();
+      });
+    });
+  });
+
   describe('when getting one record as stored', () => {
     it('serves the related record as stored', async () => {
       expect.assertions(1);
@@ -431,6 +479,23 @@ describe('service > related records scope', () => {
       expect.assertions(1);
 
       expect(await filtered('blank', null)).toStrictEqual([NO_BENEFICIARY_TX]);
+    });
+
+    it('does not match a key the related record holds to a record outside its collection scope', async () => {
+      expect.assertions(2);
+
+      await whileAliceReferredBy(OUT_OF_SCOPE_ID, async () => {
+        expect(await filtered('equal', OUT_OF_SCOPE_ID, 'referredBy')).toStrictEqual([]);
+        expect(await filtered('present', null, 'referredBy')).toStrictEqual([]);
+      });
+    });
+
+    it('matches a key the related record holds to a record inside its collection scope', async () => {
+      expect.assertions(1);
+
+      await whileAliceReferredBy(UNREFERENCED_ID, async () => {
+        expect(await filtered('equal', UNREFERENCED_ID, 'referredBy')).toStrictEqual([IN_SCOPE_TX]);
+      });
     });
 
     it('matches a list of numbers given as text on a field of a related record', async () => {
@@ -628,6 +693,23 @@ describe('service > related records scope', () => {
       }
     });
 
+    it('lists no row of a has-many relation when no field is left to search', async () => {
+      expect.assertions(1);
+
+      const params = {
+        recordId: ACCOUNT_ID,
+        associationName: 'transactions',
+        timezone,
+        page: { number: '1', size: '10' },
+        search: 'Bob',
+      };
+      const [records] = await new HasManyGetter(
+        AccountModel, TransactionModel, options, params, user,
+      ).perform();
+
+      expect(records).toStrictEqual([]);
+    });
+
     it('still matches the id of the listed record', async () => {
       expect.assertions(1);
 
@@ -747,6 +829,25 @@ describe('service > related records scope', () => {
           { key: 'Alice', value: 1 },
           { key: null, value: 2 },
         ]);
+      } finally {
+        await TransactionModel.deleteOne({ _id: DANGLING_TX });
+      }
+    });
+
+    it('keeps only the rows with no existing related record when its scope cannot be checked', async () => {
+      expect.assertions(1);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => {
+        if (collectionName === 'RrsCustomer') throw new Error('scope unavailable');
+        return null;
+      });
+      await TransactionModel.create({ _id: DANGLING_TX, amount: 40, beneficiary: DELETED_ID });
+
+      try {
+        const params = { timezone, groupByFieldName: 'beneficiary:name' };
+        const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+        expect(result.value).toStrictEqual([{ key: null, value: 2 }]);
       } finally {
         await TransactionModel.deleteOne({ _id: DANGLING_TX });
       }

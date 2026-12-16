@@ -10,9 +10,6 @@ const AGGREGATOR_OPERATORS = ['and', 'or'];
 
 const MATCHES_NOTHING = { _id: { $in: [] } };
 
-const VISIBLE_RELATED_RECORD = '__forestVisibleRelatedRecord';
-const EXISTING_RELATED_RECORD = '__forestExistingRelatedRecord';
-
 const warningFor = (collectionName, error) => (
   `Related ${collectionName} records served empty, their scope could not be checked: ${error.message}`
 );
@@ -201,8 +198,6 @@ function FiltersParser(model, timezone, options, user) {
         return { $in: [null, ''] };
       case 'equal':
         return parseFct(value);
-      case 'not_in':
-        return { $nin: parseFct(value) };
       case 'in':
         return (Array.isArray(value))
           ? { $in: parseFct(value) }
@@ -251,16 +246,19 @@ function FiltersParser(model, timezone, options, user) {
     }
 
     const subModel = utils.getReferenceModel(options, field.reference);
-    const subModelFilterParser = new FiltersParser(subModel, timezone, options);
+    const subModelFilterParser = new FiltersParser(subModel, timezone, options, user);
     const newCondition = {
       operator: condition.operator,
       value: condition.value,
       field: Flattener.unflattenFieldName(subFieldName),
     };
+    // A key the related record holds follows its own collection's scope, as on the listed record.
+    const subCondition = await subModelFilterParser
+      .restrictReferenceKeyCondition(newCondition, newCondition.field);
     // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
     const query = subModel.find().cast(
       subModel,
-      await subModelFilterParser.perform(JSON.stringify(newCondition)),
+      await subModelFilterParser.perform(JSON.stringify(subCondition)),
     );
     const scope = user
       ? await FiltersParser.relatedScopeCondition(field, user, timezone, options)
@@ -366,73 +364,7 @@ FiltersParser.relatedKeys = async (field, condition, options) => {
   return records.map((record) => record[referencedKey]);
 };
 
-/**
- * The keys of the related records the user may see, among `amongKeys` when given; null when
- * nothing restricts them. Lists, filters and charts all read visibility from here, so a related
- * record is hidden the same way wherever it shows.
- */
-FiltersParser.visibleRelatedKeys = async (field, user, timezone, options, amongKeys) => {
-  const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
-  if (!scope) return null;
-  if (scope === MATCHES_NOTHING) return [];
-
-  const referencedKey = utils.getReferenceField(field.reference);
-  const condition = amongKeys
-    ? { $and: [{ [referencedKey]: { $in: amongKeys } }, scope] }
-    : scope;
-  try {
-    return await FiltersParser.relatedKeys(field, condition, options);
-  } catch (error) {
-    Interface.logger.warn(warningFor(utils.getReferenceCollectionName(field.reference), error));
-    return [];
-  }
-};
-
-/**
- * The stages leaving out of an aggregate the rows whose related record the user may not see, the
- * rows with no related record kept, a reference to a deleted record included; null when nothing
- * restricts them. The scope is matched in a
- * lookup rather than through a list of visible keys, which a large collection would overflow.
- */
-FiltersParser.visibleRelatedRowsStages = async (field, user, timezone, options) => {
-  if (!utils.isToOneReference(field)) return null;
-
-  const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
-  if (!scope) return null;
-
-  const path = Flattener.unflattenFieldName(field.field);
-  if (scope === MATCHES_NOTHING) return [{ $match: { [path]: null } }];
-
-  const relatedModel = utils.getReferenceModel(options, field.reference);
-  const referencedKey = utils.getReferenceField(field.reference);
-  const lookup = (as, restriction) => ({
-    $lookup: {
-      from: relatedModel.collection.name,
-      let: { relatedKey: `$${path}` },
-      pipeline: [
-        { $match: { $expr: { $eq: [`$${referencedKey}`, '$$relatedKey'] } } },
-        ...restriction,
-        { $limit: 1 },
-        { $project: { _id: 1 } },
-      ],
-      as,
-    },
-  });
-
-  return [
-    lookup(EXISTING_RELATED_RECORD, []),
-    lookup(VISIBLE_RELATED_RECORD, [{ $match: scope }]),
-    {
-      $match: {
-        $or: [
-          { [path]: null },
-          { [EXISTING_RELATED_RECORD]: { $size: 0 } },
-          { [VISIBLE_RELATED_RECORD]: { $ne: [] } },
-        ],
-      },
-    },
-    { $project: { [EXISTING_RELATED_RECORD]: 0, [VISIBLE_RELATED_RECORD]: 0 } },
-  ];
-};
+FiltersParser.MATCHES_NOTHING = MATCHES_NOTHING;
+FiltersParser.warningFor = warningFor;
 
 module.exports = FiltersParser;

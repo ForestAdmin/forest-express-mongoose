@@ -4,7 +4,7 @@ const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const FiltersParser = require('./filters-parser');
 
-const MATCHES_NOTHING = { _id: { $in: [] } };
+const { MATCHES_NOTHING } = FiltersParser;
 
 function SearchBuilder(model, opts, params, searchFields, user) {
   const schema = Interface.Schemas.schemas[utils.getModelName(model)];
