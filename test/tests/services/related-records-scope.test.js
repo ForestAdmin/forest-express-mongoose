@@ -616,6 +616,18 @@ describe('service > related records scope', () => {
       expect(await searched(id)).toStrictEqual([]);
     });
 
+    it('counts no row when the scoped reference is the only field searched', async () => {
+      expect.assertions(1);
+
+      Interface.Schemas.schemas.RrsTransaction.searchFields = ['beneficiary'];
+      try {
+        const params = { ...listParams, search: OUT_OF_SCOPE_ID };
+        expect(await new ResourcesGetter(TransactionModel, options, params, user).count()).toBe(0);
+      } finally {
+        Interface.Schemas.schemas.RrsTransaction.searchFields = undefined;
+      }
+    });
+
     it('still matches the id of the listed record', async () => {
       expect.assertions(1);
 

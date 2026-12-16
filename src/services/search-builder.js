@@ -4,6 +4,8 @@ const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const FiltersParser = require('./filters-parser');
 
+const MATCHES_NOTHING = { _id: { $in: [] } };
+
 function SearchBuilder(model, opts, params, searchFields, user) {
   const schema = Interface.Schemas.schemas[utils.getModelName(model)];
   const fieldsSearched = [];
@@ -110,7 +112,9 @@ function SearchBuilder(model, opts, params, searchFields, user) {
       }
     }));
 
-    return orQuery.$or.length ? orQuery : {};
+    if (orQuery.$or.length) return orQuery;
+    // A search with nothing to search matches no record, as the list answers it.
+    return this.hasSmartFieldSearch ? {} : MATCHES_NOTHING;
   };
 
   this.getWhere = async (jsonQuery) => {
