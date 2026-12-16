@@ -15,7 +15,7 @@ class QueryBuilder {
 
     this._schema = Interface.Schemas.schemas[utils.getModelName(this._model)];
     this._searchBuilder = new SearchBuilder(
-      this._model, this._opts, this._params, this._schema.searchFields,
+      this._model, this._opts, this._params, this._schema.searchFields, user,
     );
     this._filterParser = new FiltersParser(this._model, this._params.timezone, this._opts, user);
     this._projectionBuilder = new ProjectionBuilder(this._schema);

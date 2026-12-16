@@ -12,6 +12,7 @@ import PieStatGetter from '../../../src/services/pie-stat-getter';
 import ValueStatGetter from '../../../src/services/value-stat-getter';
 import LineStatGetter from '../../../src/services/line-stat-getter';
 import redactRelatedRecords from '../../../src/services/related-record-scopes';
+import FiltersParser from '../../../src/services/filters-parser';
 
 const user = { renderingId: 1, id: 7 };
 const options = { Mongoose: mongoose, connections: { mongoose } };
@@ -426,36 +427,10 @@ describe('service > related records scope', () => {
       expect(await filtered('equal', 'Alice')).toStrictEqual([IN_SCOPE_TX]);
     });
 
-    it('matches a related record outside its collection scope as blank', async () => {
+    it('does not match a related record outside its collection scope as blank', async () => {
       expect.assertions(1);
 
-      expect(await filtered('blank', null)).toStrictEqual([OUT_OF_SCOPE_TX, NO_BENEFICIARY_TX]);
-    });
-
-    it('matches a related record outside its collection scope as blank when fewer records are visible than hidden', async () => {
-      expect.assertions(1);
-
-      getScopeSpy.mockImplementation(async (_user, collectionName) => (
-        collectionName === 'RrsCustomer' ? { field: 'country', operator: 'equal', value: 'DE' } : null));
-
-      expect(await filtered('blank', null)).toStrictEqual([IN_SCOPE_TX, NO_BENEFICIARY_TX]);
-    });
-
-    it.each([
-      ['more', { field: 'country', operator: 'equal', value: 'FR' }],
-      ['fewer', { field: 'country', operator: 'equal', value: 'DE' }],
-    ])('matches as blank a reference to a deleted related record when %s records are visible', async (_label, scope) => {
-      expect.assertions(1);
-
-      getScopeSpy.mockImplementation(async (_user, collectionName) => (
-        collectionName === 'RrsCustomer' ? scope : null));
-      await TransactionModel.create({ _id: DANGLING_TX, amount: 40, beneficiary: DELETED_ID });
-
-      try {
-        expect(await filtered('blank', null)).toContain(DANGLING_TX);
-      } finally {
-        await TransactionModel.deleteOne({ _id: DANGLING_TX });
-      }
+      expect(await filtered('blank', null)).toStrictEqual([NO_BENEFICIARY_TX]);
     });
 
     it('matches a list of numbers given as text on a field of a related record', async () => {
@@ -474,10 +449,20 @@ describe('service > related records scope', () => {
       expect(await filtered('equal', SPONSOR_ID, 'sponsor')).toStrictEqual([IN_SCOPE_TX]);
     });
 
-    it('matches a related record outside its collection scope as empty on a negated operator', async () => {
+    it.each([
+      ['not_equal', 'Alice'],
+      ['not_equal', 'Bob'],
+      ['not_contains', 'x'],
+    ])('does not match a related record outside its collection scope on %s %s', async (operator, value) => {
       expect.assertions(1);
 
-      expect(await filtered('not_equal', 'Bob')).toStrictEqual([IN_SCOPE_TX, OUT_OF_SCOPE_TX]);
+      expect(await filtered(operator, value)).not.toContain(OUT_OF_SCOPE_TX);
+    });
+
+    it('matches on a negated operator the related records inside their collection scope', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('not_equal', 'Bob')).toStrictEqual([IN_SCOPE_TX]);
     });
 
     it('does not count a row on the hidden value of its related record', async () => {
@@ -541,6 +526,145 @@ describe('service > related records scope', () => {
       const result = await new ValueStatGetter(TransactionModel, params, options, user).perform();
 
       expect(result).toStrictEqual({ value: { countCurrent: 0 } });
+    });
+  });
+
+  describe('when filtering on the reference to a related record', () => {
+    const filtered = async (operator, value) => {
+      const params = {
+        ...listParams,
+        filters: JSON.stringify({ field: 'beneficiary', operator, value }),
+      };
+      const [records] = await new ResourcesGetter(TransactionModel, options, params, user)
+        .perform();
+      return records.map((record) => String(record._id));
+    };
+
+    it('does not match the key of a related record outside its collection scope', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('equal', OUT_OF_SCOPE_ID)).toStrictEqual([]);
+    });
+
+    it('matches the key of a related record inside its collection scope', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('equal', IN_SCOPE_ID)).toStrictEqual([IN_SCOPE_TX]);
+    });
+
+    it('matches on a negated operator the rows with no related record but not a hidden one', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('not_equal', IN_SCOPE_ID)).toStrictEqual([NO_BENEFICIARY_TX]);
+    });
+
+    it('matches as present only the related records inside their collection scope', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('present', null)).toStrictEqual([IN_SCOPE_TX]);
+    });
+
+    it('matches as blank only the rows with no related record', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('blank', null)).toStrictEqual([NO_BENEFICIARY_TX]);
+    });
+
+    it('matches the stored key when the related scope does not apply to related records', async () => {
+      expect.assertions(1);
+
+      appliesSpy.mockResolvedValue(false);
+
+      expect(await filtered('equal', OUT_OF_SCOPE_ID)).toStrictEqual([OUT_OF_SCOPE_TX]);
+    });
+
+    it('does not match a hidden key in a has-many relation', async () => {
+      expect.assertions(1);
+
+      const params = {
+        recordId: ACCOUNT_ID,
+        associationName: 'transactions',
+        timezone,
+        page: { number: '1', size: '10' },
+        filters: JSON.stringify({ field: 'beneficiary', operator: 'equal', value: OUT_OF_SCOPE_ID }),
+      };
+      const [records] = await new HasManyGetter(
+        AccountModel, TransactionModel, options, params, user,
+      ).perform();
+
+      expect(records).toStrictEqual([]);
+    });
+  });
+
+  describe('when searching', () => {
+    beforeAll(() => { Interface.Schemas.schemas.RrsTransaction.searchFields = undefined; });
+    afterAll(() => { Interface.Schemas.schemas.RrsTransaction.searchFields = []; });
+
+    const searched = async (search) => {
+      const params = { ...listParams, search };
+      const [records] = await new ResourcesGetter(TransactionModel, options, params, user)
+        .perform();
+      return records.map((record) => String(record._id));
+    };
+
+    it.each([
+      ['outside', OUT_OF_SCOPE_ID],
+      ['inside', IN_SCOPE_ID],
+    ])('does not match the key of a related record %s its collection scope', async (_label, id) => {
+      expect.assertions(1);
+
+      expect(await searched(id)).toStrictEqual([]);
+    });
+
+    it('still matches the id of the listed record', async () => {
+      expect.assertions(1);
+
+      expect(await searched(OUT_OF_SCOPE_TX)).toStrictEqual([OUT_OF_SCOPE_TX]);
+    });
+
+    it('matches the stored key when the related scope does not apply to related records', async () => {
+      expect.assertions(1);
+
+      appliesSpy.mockResolvedValue(false);
+
+      expect(await searched(OUT_OF_SCOPE_ID)).toStrictEqual([OUT_OF_SCOPE_TX]);
+    });
+
+    it('does not match a hidden key in a has-many relation', async () => {
+      expect.assertions(1);
+
+      const params = {
+        recordId: ACCOUNT_ID,
+        associationName: 'transactions',
+        timezone,
+        page: { number: '1', size: '10' },
+        search: OUT_OF_SCOPE_ID,
+      };
+      const [records] = await new HasManyGetter(
+        AccountModel, TransactionModel, options, params, user,
+      ).perform();
+
+      expect(records).toStrictEqual([]);
+    });
+  });
+
+  describe('when filtering through a to-many reference', () => {
+    const TRANSACTION_SCOPE = { field: 'amount', operator: 'less_than', value: 15 };
+
+    const keysMatched = async (condition) => {
+      getScopeSpy.mockImplementation(async (_user, collectionName) => (
+        collectionName === 'RrsTransaction' ? TRANSACTION_SCOPE : null));
+      appliesSpy.mockImplementation(async (_user, collectionName) => collectionName === 'RrsTransaction');
+      const parser = new FiltersParser(AccountModel, timezone, options, user);
+      const { value } = await parser.replaceAllReferences(JSON.stringify(condition));
+      return value.map(String);
+    };
+
+    it('keeps out the related records outside their collection scope on a field of them', async () => {
+      expect.assertions(1);
+
+      expect(await keysMatched({ field: 'transactions:amount', operator: 'in', value: '10,20' }))
+        .toStrictEqual([IN_SCOPE_TX]);
     });
   });
 

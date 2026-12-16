@@ -16,7 +16,7 @@ class HasManyGetter {
     this._params = params;
     this._opts = { Mongoose: model.base, connections: model.base.connections };
     this._user = user;
-    this._searchBuilder = new SearchBuilder(model, this._opts, params);
+    this._searchBuilder = new SearchBuilder(model, this._opts, params, null, user);
   }
 
   _hasPagination() {
