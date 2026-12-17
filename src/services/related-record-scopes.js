@@ -81,15 +81,6 @@ function keyOf(value, referencedKey) {
   return value[referencedKey];
 }
 
-// Names the paths emptied on a record, so forest-express leaves them out when the record is
-// written back whole. A registered symbol: no forest-express version needs to export it.
-const REDACTED_RELATED_PATHS = Symbol.for('forestadmin.redactedRelatedPaths');
-
-function markRedacted(record, path) {
-  const paths = record[REDACTED_RELATED_PATHS] ?? [];
-  if (!paths.includes(path)) record[REDACTED_RELATED_PATHS] = [...paths, path];
-}
-
 function setPath(record, path, value) {
   // An immutable reference keeps its loaded value on a saved document unless told otherwise.
   if (typeof record.set === 'function') record.set(path, value, { overwriteImmutable: true });
@@ -121,10 +112,7 @@ async function redactLoadedRecords(model, records, user, timezone, withJoinedRec
       const visible = new Set(visibleKeys.map(String));
       loaded
         .filter((record) => !visible.has(String(keyOf(_.get(record, path), referencedKey))))
-        .forEach((record) => {
-          setPath(record, path, null);
-          markRedacted(record, path);
-        });
+        .forEach((record) => setPath(record, path, null));
     }
 
     if (!withJoinedRecords) return;

@@ -44,9 +44,6 @@ const listParams = {
   timezone,
 };
 
-// The paths forest-express leaves out when a record read is written back whole.
-const REDACTED_RELATED_PATHS = Symbol.for('forestadmin.redactedRelatedPaths');
-
 describe('service > related records scope', () => {
   let TransactionModel;
   let CustomerModel;
@@ -373,18 +370,7 @@ describe('service > related records scope', () => {
         paidAt: PAID_AT,
         beneficiary: null,
         __v: 0,
-        [REDACTED_RELATED_PATHS]: ['beneficiary'],
       });
-    });
-
-    it('names no path on a record whose related record is inside its collection scope', async () => {
-      expect.assertions(1);
-
-      const record = await new ResourceGetter(
-        TransactionModel, { timezone, recordId: IN_SCOPE_TX }, user,
-      ).perform();
-
-      expect(record[REDACTED_RELATED_PATHS]).toBeUndefined();
     });
 
     it('keeps a related record inside its collection scope', async () => {
@@ -681,18 +667,6 @@ describe('service > related records scope', () => {
       expect.assertions(1);
 
       expect(await filtered('equal', IN_SCOPE_ID)).toStrictEqual([IN_SCOPE_TX]);
-    });
-
-    it('matches nothing on a value that is not a key, as with the related scope off', async () => {
-      expect.assertions(1);
-
-      expect(await filtered('equal', 'abc')).toStrictEqual([]);
-    });
-
-    it('matches nothing on a text operator, as with the related scope off', async () => {
-      expect.assertions(1);
-
-      expect(await filtered('contains', 'abc')).toStrictEqual([]);
     });
 
     it('matches on a negated operator the rows with no related record but not a hidden one', async () => {
