@@ -5,7 +5,7 @@ import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
 import {
-  redactKeysHeldBy, visibleJoinedRowsStages, visibleRelatedKeys,
+  emptyHiddenHeldKeys, redactKeysHeldBy, visibleJoinedRowsStages,
 } from './related-record-scopes';
 
 class PieStatGetter {
@@ -27,33 +27,6 @@ class PieStatGetter {
   async _leaveOutHiddenRelatedRecords(field, timezone, jsonQuery) {
     const stages = await visibleJoinedRowsStages(field, this._user, timezone, this._opts);
     if (stages) jsonQuery.push(...stages);
-  }
-
-  // The reference a related record holds, when the chart groups by it.
-  static _referenceHeldBy(field, subFieldName) {
-    const schema = Schemas.schemas[utils.getReferenceCollectionName(field.reference)];
-    const subField = _.find(schema?.fields, { field: subFieldName });
-    return subField && utils.isToOneReference(subField) ? subField : null;
-  }
-
-  // Groups the slices labelled with the key of a record the user may not see with the empty one.
-  async _emptyHiddenKeys(subField, timezone, slices) {
-    const labels = slices.map((slice) => slice.key).filter((key) => key !== null);
-    const visibleKeys = await visibleRelatedKeys(
-      subField, this._user, timezone, this._opts, labels,
-    );
-    if (!visibleKeys) return slices;
-
-    const visible = new Set(visibleKeys.map(String));
-    const kept = slices.filter((slice) => slice.key === null || visible.has(String(slice.key)));
-    const hidden = _.difference(slices, kept);
-    if (!hidden.length) return slices;
-
-    const hiddenValue = _.sumBy(hidden, 'value');
-    const empty = _.find(kept, { key: null });
-    if (empty) empty.value += hiddenValue;
-    else kept.push({ key: null, value: hiddenValue });
-    return _.orderBy(kept, 'value', 'desc');
   }
 
   async perform() {
@@ -93,10 +66,10 @@ class PieStatGetter {
     };
 
     const subFieldName = params.groupByFieldName.split(':')[1];
-    const heldReference = populateGroupByField
-      && PieStatGetter._referenceHeldBy(populateGroupByField, subFieldName);
-    if (heldReference) {
-      records.value = await this._emptyHiddenKeys(heldReference, params.timezone, records.value);
+    if (populateGroupByField && subFieldName) {
+      records.value = await emptyHiddenHeldKeys(
+        populateGroupByField, subFieldName, records.value, this._user, params.timezone, this._opts,
+      );
     }
     // Grouped by the reference itself, each slice is keyed by the related record served whole.
     if (populateGroupByField && !subFieldName) {

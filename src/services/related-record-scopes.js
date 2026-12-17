@@ -94,13 +94,18 @@ function setPath(record, path, value) {
   else _.set(record, path, value);
 }
 
+// The references a record holds whose keys follow their related collection's scope.
+function heldReferences(schema) {
+  return (schema?.fields || []).filter(utils.isToOneReference);
+}
+
 async function redactLoadedRecords(model, records, user, timezone, withJoinedRecords) {
   const schema = Interface.Schemas.schemas[utils.getModelName(model)];
   if (!schema || !records?.length) return;
 
   const opts = { Mongoose: model.base, connections: model.base.connections };
 
-  await Promise.all(schema.fields.filter(utils.isToOneReference).map(async (field) => {
+  await Promise.all(heldReferences(schema).map(async (field) => {
     const path = Flattener.unflattenFieldName(field.field);
     const referencedKey = utils.getReferenceField(field.reference);
 
@@ -132,6 +137,31 @@ async function redactLoadedRecords(model, records, user, timezone, withJoinedRec
       utils.getReferenceModel(opts, field.reference), joined, user, timezone, false,
     );
   }));
+}
+
+/**
+ * Groups with the empty slice the slices of a chart grouped by `heldFieldName`, a key the records
+ * related through `field` hold, that are labelled with the key of a record the user may not see.
+ */
+export async function emptyHiddenHeldKeys(field, heldFieldName, slices, user, timezone, options) {
+  const schema = Interface.Schemas.schemas[utils.getReferenceCollectionName(field.reference)];
+  const heldField = _.find(heldReferences(schema), { field: heldFieldName });
+  if (!heldField) return slices;
+
+  const labels = slices.map((slice) => slice.key).filter((key) => key !== null);
+  const visibleKeys = await visibleRelatedKeys(heldField, user, timezone, options, labels);
+  if (!visibleKeys) return slices;
+
+  const visible = new Set(visibleKeys.map(String));
+  const kept = slices.filter((slice) => slice.key === null || visible.has(String(slice.key)));
+  const hidden = _.difference(slices, kept);
+  if (!hidden.length) return slices;
+
+  const hiddenValue = _.sumBy(hidden, 'value');
+  const empty = _.find(kept, { key: null });
+  if (empty) empty.value += hiddenValue;
+  else kept.push({ key: null, value: hiddenValue });
+  return _.orderBy(kept, 'value', 'desc');
 }
 
 /**

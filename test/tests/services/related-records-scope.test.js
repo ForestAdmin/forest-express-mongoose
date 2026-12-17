@@ -1101,7 +1101,7 @@ describe('service > related records scope', () => {
       });
     });
 
-    it('groups by the related record itself', async () => {
+    it('leaves out the rows whose related record is hidden when grouping by the related record itself', async () => {
       expect.assertions(1);
 
       const params = { timezone, groupByFieldName: 'beneficiary' };
@@ -1433,6 +1433,26 @@ describe('service > related records scope', () => {
         [IN_SCOPE_TX, 'Alice'],
         [OUT_OF_SCOPE_TX, null],
       ]);
+    });
+
+    it('empties the key a served related record holds to a record outside its collection scope', async () => {
+      expect.assertions(1);
+
+      await whileAliceReferredBy(OUT_OF_SCOPE_ID, async () => {
+        const params = {
+          recordId: ACCOUNT_ID,
+          associationName: 'transactions',
+          timezone,
+          page: { number: '1', size: '10' },
+        };
+
+        const [records] = await new HasManyGetter(
+          AccountModel, TransactionModel, options, params, user,
+        ).perform();
+
+        const alice = records.find((record) => String(record._id) === IN_SCOPE_TX).beneficiary;
+        expect(alice.referredBy).toBeNull();
+      });
     });
   });
 });
