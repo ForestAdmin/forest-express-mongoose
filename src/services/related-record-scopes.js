@@ -9,20 +9,14 @@ const { MATCHES_NOTHING, warningFor } = FiltersParser;
 
 /**
  * The keys of the related records the user may see, among `amongKeys` when given; null when
- * nothing restricts them. Lists, filters and charts all read visibility from here, so a related
- * record is hidden the same way wherever it shows.
+ * nothing restricts them. Lists and charts read visibility from here, and filters from the same
+ * `FiltersParser.relatedKeysAmong`, so a related record is hidden the same way wherever it shows.
  */
 export async function visibleRelatedKeys(field, user, timezone, options, amongKeys) {
   const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
   if (!scope) return null;
-  if (scope === MATCHES_NOTHING) return [];
-
-  const referencedKey = utils.getReferenceField(field.reference);
-  const condition = amongKeys
-    ? { $and: [{ [referencedKey]: { $in: amongKeys } }, scope] }
-    : scope;
   try {
-    return await FiltersParser.relatedKeys(field, condition, options);
+    return await FiltersParser.relatedKeysAmong(field, scope, amongKeys, options);
   } catch (error) {
     Interface.logger.warn(warningFor(utils.getReferenceCollectionName(field.reference), error));
     return [];

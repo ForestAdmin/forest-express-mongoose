@@ -242,4 +242,23 @@ describe('searchBuilder', () => {
       });
     });
   });
+
+  describe('when a smart field search returns no condition', () => {
+    it('matches every record rather than none', async () => {
+      expect.assertions(1);
+
+      const { fields } = Interface.Schemas.schemas.Animal;
+      fields.push({
+        field: 'smartName', type: 'String', isVirtual: true, search: async () => undefined,
+      });
+      try {
+        const params = { timezone: 'Europe/Paris', search: 'gorillas' };
+        const searchBuilder = new SearchBuilderClass(AnimalModel, { Mongoose }, params, ['none']);
+
+        expect(await searchBuilder.getConditions()).toStrictEqual({});
+      } finally {
+        fields.pop();
+      }
+    });
+  });
 });

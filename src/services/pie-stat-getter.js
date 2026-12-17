@@ -31,7 +31,7 @@ class PieStatGetter {
   static _referenceHeldBy(field, subFieldName) {
     const schema = Schemas.schemas[utils.getReferenceCollectionName(field.reference)];
     const subField = _.find(schema?.fields, { field: subFieldName });
-    return utils.isToOneReference(subField) ? subField : null;
+    return subField && utils.isToOneReference(subField) ? subField : null;
   }
 
   // Groups the slices labelled with the key of a record the user may not see with the empty one.
@@ -44,9 +44,10 @@ class PieStatGetter {
 
     const visible = new Set(visibleKeys.map(String));
     const kept = slices.filter((slice) => slice.key === null || visible.has(String(slice.key)));
-    const hiddenValue = _.sumBy(_.difference(slices, kept), 'value');
-    if (!hiddenValue) return slices;
+    const hidden = _.difference(slices, kept);
+    if (!hidden.length) return slices;
 
+    const hiddenValue = _.sumBy(hidden, 'value');
     const empty = _.find(kept, { key: null });
     if (empty) empty.value += hiddenValue;
     else kept.push({ key: null, value: hiddenValue });

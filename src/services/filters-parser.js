@@ -270,9 +270,7 @@ function FiltersParser(model, timezone, options, user) {
 
     // A related record the scope hides matches no condition, whatever its operator.
     const subModelIds = scope
-      ? await FiltersParser.relatedKeys(
-        field, { $and: [{ [referencedKey]: { $in: matchingKeys } }, scope] }, options,
-      )
+      ? await FiltersParser.relatedKeysAmong(field, scope, matchingKeys, options)
       : matchingKeys;
 
     const resultCondition = {
@@ -390,6 +388,17 @@ FiltersParser.relatedKeys = async (field, condition, options) => {
   const records = await relatedModel
     .aggregate([{ $match: condition }, { $project: { [referencedKey]: 1 } }]);
   return records.map((record) => record[referencedKey]);
+};
+
+// The keys of the related records `scope` lets through, among `amongKeys` when given.
+FiltersParser.relatedKeysAmong = async (field, scope, amongKeys, options) => {
+  if (scope === MATCHES_NOTHING) return [];
+
+  const referencedKey = utils.getReferenceField(field.reference);
+  const condition = amongKeys
+    ? { $and: [{ [referencedKey]: { $in: amongKeys } }, scope] }
+    : scope;
+  return FiltersParser.relatedKeys(field, condition, options);
 };
 
 /**

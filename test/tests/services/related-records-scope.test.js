@@ -1052,6 +1052,68 @@ describe('service > related records scope', () => {
       });
     });
 
+    it('groups with the empty slice a hidden key whose rows add up to zero', async () => {
+      expect.assertions(1);
+
+      await TransactionModel.updateOne({ _id: IN_SCOPE_TX }, { amount: 0 });
+      try {
+        await whileAliceReferredBy(OUT_OF_SCOPE_ID, async () => {
+          const params = {
+            timezone, groupByFieldName: 'beneficiary:referredBy', aggregateFieldName: 'amount',
+          };
+          const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+          expect(result.value).toStrictEqual([{ key: null, value: 30 }]);
+        });
+      } finally {
+        await TransactionModel.updateOne({ _id: IN_SCOPE_TX }, { amount: 10 });
+      }
+    });
+
+    it('opens an empty slice for a hidden key when every row holds a key', async () => {
+      expect.assertions(1);
+
+      await whileAliceReferredBy(OUT_OF_SCOPE_ID, async () => {
+        const params = {
+          timezone,
+          groupByFieldName: 'beneficiary:referredBy',
+          filter: { field: 'amount', operator: 'equal', value: 10 },
+        };
+        const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+        expect(result.value).toStrictEqual([{ key: null, value: 1 }]);
+      });
+    });
+
+    it('labels a slice with a key the related record holds when no related scope applies', async () => {
+      expect.assertions(1);
+
+      appliesSpy.mockResolvedValue(false);
+      await whileAliceReferredBy(OUT_OF_SCOPE_ID, async () => {
+        const params = { timezone, groupByFieldName: 'beneficiary:referredBy' };
+        const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+        expect(result.value.map(({ key, value }) => ({ key: key && String(key), value })))
+          .toStrictEqual([
+            { key: null, value: 2 },
+            { key: OUT_OF_SCOPE_ID, value: 1 },
+          ]);
+      });
+    });
+
+    it('groups by the related record itself', async () => {
+      expect.assertions(1);
+
+      const params = { timezone, groupByFieldName: 'beneficiary' };
+      const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+      expect(_.sortBy(result.value.map(({ key, value }) => ({ name: key && key.name, value })), 'name'))
+        .toStrictEqual([
+          { name: 'Alice', value: 1 },
+          { name: null, value: 1 },
+        ]);
+    });
+
     it('keeps in the empty group a row referencing a deleted related record', async () => {
       expect.assertions(1);
 
