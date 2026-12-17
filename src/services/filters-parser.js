@@ -260,9 +260,7 @@ function FiltersParser(model, timezone, options, user) {
     const referencedKey = utils.getReferenceField(field.reference);
     // `find` casts the values and runs the related model's query hooks, as it did unscoped.
     const matchingRecords = await subModel
-      .find(await subModelFilterParser.perform(JSON.stringify(subCondition)))
-      .select(referencedKey)
-      .lean();
+      .find(await subModelFilterParser.perform(JSON.stringify(subCondition)));
     const matchingKeys = matchingRecords.map((record) => record[referencedKey]);
     const scope = user
       ? await FiltersParser.relatedScopeCondition(field, user, timezone, options)

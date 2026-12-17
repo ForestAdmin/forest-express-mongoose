@@ -100,8 +100,10 @@ function heldReferences(schema) {
 }
 
 async function redactLoadedRecords(model, records, user, timezone, withJoinedRecords) {
+  // A reference to a collection Mongoose does not hold has no records to redact.
+  if (!model || !records?.length) return;
   const schema = Interface.Schemas.schemas[utils.getModelName(model)];
-  if (!schema || !records?.length) return;
+  if (!schema) return;
 
   const opts = { Mongoose: model.base, connections: model.base.connections };
 
