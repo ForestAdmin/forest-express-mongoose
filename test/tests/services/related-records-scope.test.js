@@ -28,6 +28,7 @@ const OUT_OF_SCOPE_TX = '61224d776a326fb40f000012';
 const NO_BENEFICIARY_TX = '61224d776a326fb40f000013';
 const DANGLING_TX = '61224d776a326fb40f000015';
 const ACCOUNT_ID = '61224d776a326fb40f000021';
+const EMPTY_ACCOUNT_ID = '61224d776a326fb40f000022';
 const CREATED_TX = '61224d776a326fb40f000014';
 
 const CUSTOMER_SCOPE = { field: 'country', operator: 'equal', value: 'FR' };
@@ -876,6 +877,33 @@ describe('service > related records scope', () => {
       );
 
       expect(await AccountModel.find({ $and: conditions }).lean()).toStrictEqual([]);
+    });
+
+    describe('when a row holds no related record in an empty list', () => {
+      beforeAll(async () => {
+        await AccountModel.create({ _id: EMPTY_ACCOUNT_ID, transactions: [] });
+      });
+
+      afterAll(async () => {
+        await AccountModel.deleteOne({ _id: EMPTY_ACCOUNT_ID });
+      });
+
+      it('matches a negated key on that row as it does unscoped', async () => {
+        expect.assertions(1);
+
+        getScopeSpy.mockImplementation(async (_user, collectionName) => (
+          collectionName === 'RrsTransaction'
+            ? { field: 'amount', operator: 'less_than', value: 25 }
+            : null));
+        appliesSpy.mockImplementation(async (_user, collectionName) => collectionName === 'RrsTransaction');
+        const filters = JSON.stringify({ field: 'transactions', operator: 'not_equal', value: IN_SCOPE_TX });
+        const conditions = await FiltersParser.scopedConditions(
+          AccountModel, { filters, timezone }, options, user,
+        );
+        const accounts = await AccountModel.find({ $and: conditions }).lean();
+
+        expect(accounts.map(({ _id }) => String(_id))).toStrictEqual([EMPTY_ACCOUNT_ID]);
+      });
     });
   });
 

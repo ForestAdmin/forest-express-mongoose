@@ -321,6 +321,12 @@ function FiltersParser(model, timezone, options, user) {
       query = uncastQuery;
     }
 
+    // A reference holding several keys holds none when its list is empty, not only when null.
+    const noRelatedRecord = [{ field: condition.field, operator: 'equal', value: null }];
+    if (Array.isArray(field.type)) {
+      noRelatedRecord.push({ field: condition.field, operator: 'equal', value: [] });
+    }
+
     // The condition itself stays, since on a reference holding several keys a visible one that
     // matches does not mean the whole reference does.
     return {
@@ -330,7 +336,7 @@ function FiltersParser(model, timezone, options, user) {
         {
           aggregator: 'or',
           conditions: [
-            { field: condition.field, operator: 'equal', value: null },
+            ...noRelatedRecord,
             {
               field: fieldName,
               operator: 'in',
