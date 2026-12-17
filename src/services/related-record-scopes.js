@@ -4,6 +4,7 @@ import utils from '../utils/schema';
 import Flattener from './flattener';
 import FiltersParser from './filters-parser';
 import { isObjectId } from '../utils/object-id';
+import { copyObject, writeOnCopy } from '../utils/mongoose-document';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
 
@@ -88,10 +89,14 @@ function keyOf(value, referencedKey) {
   return value[referencedKey];
 }
 
-function setPath(record, path, value) {
+// A related record, rather than its key: an ObjectId, or another BSON value such as a UUID.
+const isRelatedRecord = (value) => _.isObject(value) && !Buffer.isBuffer(value)
+  && !value._bsontype && !_.isEmpty(value);
+
+function emptyPath(record, path) {
   // An immutable reference keeps its loaded value on a saved document unless told otherwise.
-  if (typeof record.set === 'function') record.set(path, value, { overwriteImmutable: true });
-  else _.set(record, path, value);
+  if (typeof record.set === 'function') record.set(path, null, { overwriteImmutable: true });
+  else _.set(record, path, null);
 }
 
 // The references a record holds whose keys follow their related collection's scope.
@@ -99,11 +104,21 @@ function heldReferences(schema) {
   return (schema?.fields || []).filter(utils.isToOneReference);
 }
 
-async function redactLoadedRecords(model, records, user, timezone, withJoinedRecords) {
+/**
+ * @param {object} [options]
+ * @param {number} [options.depth] how many related records deep to go: the getters load one
+ * @param {(record: object, path: string) => void} [options.hide] what to do with a path to empty
+ * @param {Set<object>} [options.seen] the records already checked, since loaded ones may loop
+ */
+async function redactLoadedRecords(
+  model, records, user, timezone, { depth = 1, hide = emptyPath, seen = new Set() } = {},
+) {
   // A reference to a collection Mongoose does not hold has no records to redact.
-  if (!model || !records?.length) return;
+  if (!model) return;
   const schema = Interface.Schemas.schemas[utils.getModelName(model)];
-  if (!schema) return;
+  const unseen = _.uniq(records).filter((record) => record && !seen.has(record));
+  if (!schema || !unseen.length) return;
+  unseen.forEach((record) => seen.add(record));
 
   const opts = { Mongoose: model.base, connections: model.base.connections };
 
@@ -111,32 +126,34 @@ async function redactLoadedRecords(model, records, user, timezone, withJoinedRec
     const path = Flattener.unflattenFieldName(field.field);
     const referencedKey = utils.getReferenceField(field.reference);
 
-    const loaded = records.filter((record) => {
-      const key = keyOf(_.get(record, path), referencedKey);
-      return key !== null && key !== undefined;
-    });
+    const keyAt = (record) => keyOf(_.get(record, path), referencedKey);
+    const loaded = unseen
+      .filter((record) => !_.isNil(keyAt(record)) || isRelatedRecord(_.get(record, path)));
     if (!loaded.length) return;
 
-    const keys = _.uniqBy(
-      loaded.map((record) => keyOf(_.get(record, path), referencedKey)),
-      String,
-    );
+    const keys = _.uniqBy(loaded.map(keyAt).filter((key) => !_.isNil(key)), String);
     const visibleKeys = await visibleRelatedKeys(field, user, timezone, opts, keys);
     if (visibleKeys) {
       const visible = new Set(visibleKeys.map(String));
+      if (loaded.some((record) => _.isNil(keyAt(record)))) {
+        Interface.logger.warn(warningFor(
+          utils.getReferenceCollectionName(field.reference),
+          new Error(`loaded without their ${referencedKey}`),
+        ));
+      }
       loaded
-        .filter((record) => !visible.has(String(keyOf(_.get(record, path), referencedKey))))
-        .forEach((record) => setPath(record, path, null));
+        .filter((record) => !visible.has(String(keyAt(record))))
+        .forEach((record) => hide(record, path));
     }
 
-    if (!withJoinedRecords) return;
+    if (!depth) return;
     // A related record served is a record too: the keys it holds follow their own collection's
-    // scope. Only its keys are loaded, so this goes no deeper.
-    const joined = loaded
-      .map((record) => _.get(record, path))
-      .filter((value) => value && typeof value === 'object' && !isObjectId(value));
+    // scope.
+    const joined = loaded.map((record) => _.get(record, path)).filter(isRelatedRecord);
+    const relatedModel = utils.getReferenceModel(opts, field.reference);
+    if (!joined.length || !relatedModel) return;
     await redactLoadedRecords(
-      utils.getReferenceModel(opts, field.reference), joined, user, timezone, false,
+      relatedModel, joined, user, timezone, { depth: depth - 1, hide, seen },
     );
   }));
 }
@@ -171,7 +188,7 @@ export async function emptyHiddenHeldKeys(field, heldFieldName, slices, user, ti
  * records their own collection's scope hides, as a list serves them.
  */
 export async function redactKeysHeldBy(model, records, user, timezone) {
-  await redactLoadedRecords(model, records, user, timezone, false);
+  await redactLoadedRecords(model, records, user, timezone, { depth: 0 });
 }
 
 /**
@@ -185,83 +202,69 @@ export async function redactKeysHeldBy(model, records, user, timezone) {
  * request, which may follow a write that is already saved.
  */
 export default async function redactRelatedRecords(model, records, user, timezone) {
-  await redactLoadedRecords(model, records, user, timezone, true);
+  await redactLoadedRecords(model, records, user, timezone);
   return records;
 }
 
-// What a record holds: a mongoose document keeps its values apart.
-const valuesOf = (record) => (record.$__ && record._doc ? record._doc : record);
-const isRelatedRecord = (value) => Boolean(value) && typeof value === 'object' && !isObjectId(value);
-
-/** The to-one references of a model, with the path of each and the model it points to. */
-function referencesOf(model) {
-  const fields = Interface.Schemas.schemas[utils.getModelName(model)]?.fields ?? [];
-  const opts = { connections: model.base.connections };
-  return fields.filter(utils.isToOneReference).map((field) => ({
-    path: Flattener.unflattenFieldName(field.field).split('.'),
-    relatedModel: utils.getReferenceModel(opts, field.reference),
-  }));
+/** The related records a record holds loaded, less those hidden: [path, record, its model]. */
+function relatedRecordsOf(model, record, hidden) {
+  const schema = Interface.Schemas.schemas[utils.getModelName(model)];
+  const opts = { Mongoose: model.base, connections: model.base.connections };
+  return heldReferences(schema)
+    .map((field) => {
+      const path = Flattener.unflattenFieldName(field.field);
+      return [path, _.get(record, path), utils.getReferenceModel(opts, field.reference)];
+    })
+    .filter(([path, related, relatedModel]) => relatedModel && isRelatedRecord(related)
+      && !hidden.get(record)?.has(path));
 }
 
-/** A copy of one object, with its getters and methods, sharing the values it holds. */
-function shallowCopy(value) {
-  const copy = Object.create(
-    Object.getPrototypeOf(value), Object.getOwnPropertyDescriptors(value),
-  );
-  if (valuesOf(value) === value) return copy;
-
-  // Mongoose tracks changes in `$__`, and caches there the nested objects bound to their document.
-  copy._doc = _.clone(value._doc);
-  copy.$__ = _.clone(value.$__);
-  copy.$__.activePaths = _.cloneDeep(value.$__.activePaths);
-  copy.$__.populated = _.clone(value.$__.populated);
-  copy.$__.getters = {};
-  return copy;
+function holdsHidden(model, record, hidden, seen = new Set()) {
+  if (hidden.has(record)) return true;
+  if (seen.has(record)) return false;
+  seen.add(record);
+  return relatedRecordsOf(model, record, hidden)
+    .some(([, related, relatedModel]) => holdsHidden(relatedModel, related, hidden, seen));
 }
 
-/** A copy of a record in which each object leading to a reference is copied too. */
-function copyOf(model, record, withJoinedRecords = true) {
-  if (!record) return record;
+/** A copy of a record and of the related records it holds, with the hidden ones empty. */
+function copyWithoutHidden(model, record, hidden, copies = new Map()) {
+  if (copies.has(record)) return copies.get(record);
 
-  const copy = shallowCopy(record);
-  referencesOf(model).forEach(({ path, relatedModel }) => {
-    let holder = valuesOf(copy);
-    path.slice(0, -1).forEach((name) => {
-      if (!isRelatedRecord(holder?.[name])) { holder = null; return; }
-      holder[name] = shallowCopy(holder[name]);
-      holder = valuesOf(holder[name]);
-    });
+  const copy = copyObject(record);
+  copies.set(record, copy);
 
-    const name = _.last(path);
-    if (withJoinedRecords && relatedModel && isRelatedRecord(holder?.[name])) {
-      holder[name] = copyOf(relatedModel, holder[name], false);
-    }
+  // A smart field value an earlier serialization wrote may come from a record hidden here.
+  const schema = Interface.Schemas.schemas[utils.getModelName(model)];
+  (schema?.fields || [])
+    .filter((field) => field.isVirtual && field.get
+      && Object.hasOwnProperty.call(copy, field.field))
+    .forEach((field) => { delete copy[field.field]; });
+
+  (hidden.get(record) ?? []).forEach((path) => writeOnCopy(copy, path, null));
+  relatedRecordsOf(model, record, hidden).forEach(([path, related, relatedModel]) => {
+    writeOnCopy(copy, path, copyWithoutHidden(relatedModel, related, hidden, copies));
   });
   return copy;
-}
-
-const valueAt = (record, path) => path
-  .reduce((value, name) => (value ? valuesOf(value)[name] : undefined), record);
-
-/** Whether nothing was emptied on a copy, on the record or on the related records it holds. */
-function isUnchanged(model, record, copy) {
-  return referencesOf(model).every(({ path, relatedModel }) => {
-    const value = valueAt(record, path);
-    const copied = valueAt(copy, path);
-    if (copied === value) return true;
-    return Boolean(copied && relatedModel) && isUnchanged(relatedModel, value, copied);
-  });
 }
 
 /**
  * The records to serve for records read as stored: a copy where the scope of a related collection
- * hides something, the record given otherwise. The records given are never modified.
+ * hides something, however deep the related records were loaded, the record given otherwise. The
+ * records given are never modified.
  */
 export async function redactCopies(model, records, user, { timezone } = {}) {
-  const copies = records.map((record) => copyOf(model, record));
-  await redactRelatedRecords(model, copies, user, timezone);
+  const hidden = new Map();
+  const hide = (record, path) => {
+    if (!hidden.has(record)) hidden.set(record, new Set());
+    hidden.get(record).add(path);
+  };
+  await redactLoadedRecords(model, records, user, timezone || 'UTC', { depth: Infinity, hide });
+  if (!hidden.size) return records;
 
-  return records.map((record, index) => (
-    !record || isUnchanged(model, record, copies[index]) ? record : copies[index]
+  return records.map((record) => (
+    record && holdsHidden(model, record, hidden)
+      ? copyWithoutHidden(model, record, hidden)
+      : record
   ));
 }

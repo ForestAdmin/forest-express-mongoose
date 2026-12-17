@@ -153,9 +153,9 @@ describe('service > redact copies', () => {
     ])('empties the related records with %s', async (_name, reader, options) => {
       expect.assertions(1);
 
-      const [served] = await serve([await getOne(HIDDEN)], reader, options);
+      const served = await serve([await getOne(VISIBLE), await getOne(HIDDEN)], reader, options);
 
-      expect(clientsOf(served)).toStrictEqual(allNull);
+      expect(served.map(clientsOf)).toStrictEqual([['Alice', ALICE, ALICE], allNull]);
     });
 
     it('empties the related records and warns when their scope cannot be checked', async () => {
@@ -166,7 +166,84 @@ describe('service > redact copies', () => {
       const [served] = await serve([record], {});
 
       expect(clientsOf(served)).toStrictEqual(allNull);
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('RcClient'));
+      expect(warnSpy.mock.calls[0]).toStrictEqual([
+        'Related RcClient records served empty, their scope could not be checked: no rendering',
+      ]);
+    });
+  });
+
+  describe('on records custom code prepared', () => {
+    it('serves frozen records, emptied on a copy only where needed', async () => {
+      expect.assertions(3);
+      const records = [ALICE, BOB].map((_id) => Object.freeze({
+        _id: VISIBLE, buyer: Object.freeze({ _id: new ObjectId(_id) }),
+      }));
+
+      const served = await serve(records);
+
+      expect(served[0]).toBe(records[0]);
+      expect(served[1]).toStrictEqual({ _id: VISIBLE, buyer: null });
+      expect(records[1].buyer).toStrictEqual({ _id: new ObjectId(BOB) });
+    });
+
+    it('empties a reference nested in an object when it is the only one hidden', async () => {
+      expect.assertions(2);
+      const [alice, bob] = [new ObjectId(ALICE), new ObjectId(BOB)];
+      const record = { _id: VISIBLE, buyer: alice, details: { note: 'n', payer: bob } };
+
+      const [served] = await serve([record]);
+
+      expect(served).toStrictEqual({ _id: VISIBLE, buyer: alice, details: { note: 'n', payer: null } });
+      expect(record.details.payer).toBe(bob);
+    });
+
+    it('empties and warns about a related record loaded without its key', async () => {
+      expect.assertions(2);
+
+      const [served] = await serve([{ _id: VISIBLE, buyer: { name: 'Bob' } }]);
+
+      expect(served.buyer).toBeNull();
+      expect(warnSpy.mock.calls).toStrictEqual([[
+        'Related RcClient records served empty, their scope could not be checked: loaded without their _id',
+      ]]);
+    });
+
+    it('empties a related record loaded through another one', async () => {
+      expect.assertions(2);
+      const [alice, bob] = [new ObjectId(ALICE), new ObjectId(BOB)];
+      const sponsor = { _id: bob, name: 'Bob' };
+      const record = { _id: VISIBLE, buyer: { _id: alice, sponsor: { _id: alice, sponsor } } };
+
+      const [served] = await serve([record]);
+
+      expect(served.buyer.sponsor).toStrictEqual({ _id: alice, sponsor: null });
+      expect(record.buyer.sponsor.sponsor).toBe(sponsor);
+    });
+
+    it('empties a related record read through a getter of its own', async () => {
+      expect.assertions(2);
+      const buyer = { _id: new ObjectId(BOB), name: 'Bob' };
+      const record = Object.defineProperty({ _id: HIDDEN }, 'buyer', { get: () => buyer, enumerable: true });
+
+      const [served] = await serve([record]);
+
+      expect(served.buyer).toBeNull();
+      expect(record.buyer).toBe(buyer);
+    });
+
+    it('drops from a copy the smart field values an earlier serialization wrote', async () => {
+      expect.assertions(2);
+      const { fields } = Interface.Schemas.schemas.RcOrder;
+      fields.push({
+        field: 'buyerName', type: 'String', isVirtual: true, get: ({ buyer }) => buyer?.name,
+      });
+      const record = { _id: HIDDEN, buyer: { _id: new ObjectId(BOB), name: 'Bob' }, buyerName: 'Bob' };
+
+      const [served] = await serve([record]);
+      fields.pop();
+
+      expect(served).toStrictEqual({ _id: HIDDEN, buyer: null });
+      expect(record.buyerName).toBe('Bob');
     });
   });
 
@@ -214,6 +291,103 @@ describe('service > redact copies', () => {
       expect([served.buyer.sponsor, served.details.payer.sponsor]).toStrictEqual([null, null]);
       expect(String(document.buyer.sponsor)).toBe(BOB);
       expect(document.buyer.isModified()).toBe(false);
+    });
+
+    it('empties the reference a served related document holds in an object', async () => {
+      expect.assertions(3);
+      const orderRef = { type: 'ObjectId', ref: 'RcOrder' };
+      const Parcel = mongoose.models.RcParcel || mongoose.model('RcParcel', new mongoose.Schema({ order: orderRef }));
+      Interface.Schemas.schemas.RcParcel = {
+        ...Interface.Schemas.schemas.RcOrder,
+        name: 'RcParcel',
+        fields: [{ field: 'order', type: 'String', reference: 'RcOrder._id' }],
+      };
+      const { _id } = await Parcel.create({ order: HIDDEN });
+      const parcel = await Parcel.findById(_id).populate('order');
+
+      const [served] = await redactCopies(Parcel, [parcel], user, { timezone });
+
+      expect(clientsOf(served.order)).toStrictEqual(allNull);
+      expect(served.order.details.note).toBe('n');
+      expect(clientsOf(parcel.order)).toStrictEqual([BOB, BOB, BOB]);
+    });
+
+    it('gives a copied subdocument the copy as its parent', async () => {
+      expect.assertions(2);
+      const document = await Order.findById(HIDDEN).populate(paths);
+
+      const [served] = await serve([document]);
+
+      expect(served.shipping.parent()).toBe(served);
+      expect(document.shipping.parent()).toBe(document);
+    });
+
+    it('saves only what changed after a record was served', async () => {
+      expect.assertions(1);
+      const document = await Order.findById(HIDDEN);
+      await serve([document]);
+      await Order.updateOne({ _id: HIDDEN }, { 'shipping.receiver': ALICE });
+
+      document.amount = 40;
+      await document.save();
+
+      expect(await Order.findById(HIDDEN).lean()).toMatchObject({
+        amount: 40, shipping: { receiver: new ObjectId(ALICE) },
+      });
+    });
+
+    it('keeps the validation error of the document given', async () => {
+      expect.assertions(2);
+      const document = await Order.findById(HIDDEN);
+      document.buyer = 'not a key';
+
+      await serve([document]);
+
+      expect(Object.keys(document.errors)).toStrictEqual(['buyer']);
+      await expect(document.save()).rejects.toThrow('buyer');
+    });
+
+    it('empties a reference without running the setter of its schema', async () => {
+      expect.assertions(2);
+      const Seal = mongoose.models.RcSeal || mongoose.model('RcSeal', new mongoose.Schema({
+        buyer: { type: 'ObjectId', ref: 'RcClient', set: (value) => value.toString() },
+      }));
+      Interface.Schemas.schemas.RcSeal = {
+        ...Interface.Schemas.schemas.RcOrder,
+        name: 'RcSeal',
+        fields: [{ field: 'buyer', type: 'String', reference: 'RcClient._id' }],
+      };
+      const seal = new Seal({ buyer: BOB });
+
+      const [served] = await redactCopies(Seal, [seal], user, { timezone });
+
+      expect(served.buyer).toBeNull();
+      expect(String(seal.buyer)).toBe(BOB);
+    });
+
+    it('serves a document holding a UUID or a Buffer reference', async () => {
+      expect.assertions(4);
+      const id = '09190f70-3d30-11e5-8814-0f4df9a59c41';
+      const Parts = mongoose.models.RcParts || mongoose.model('RcParts', new mongoose.Schema({
+        buyer: { type: 'ObjectId', ref: 'RcClient' },
+        tag: { type: mongoose.Schema.Types.UUID, ref: 'RcTag' },
+        code: { type: Buffer, ref: 'RcTag' },
+      }));
+      const reference = (field, name) => ({ field, type: 'String', reference: `${name}._id` });
+      Interface.Schemas.schemas.RcTag = { ...Interface.Schemas.schemas.RcClient, name: 'RcTag', fields: [] };
+      Interface.Schemas.schemas.RcParts = {
+        ...Interface.Schemas.schemas.RcOrder,
+        name: 'RcParts',
+        fields: [reference('buyer', 'RcClient'), reference('tag', 'RcTag'), reference('code', 'RcTag')],
+      };
+      const parts = [ALICE, BOB].map((buyer) => new Parts({ buyer, tag: id, code: Buffer.from('abc') }));
+
+      const served = await redactCopies(Parts, parts, user, { timezone });
+
+      expect(served[0]).toBe(parts[0]);
+      expect(served[1].buyer).toBeNull();
+      expect(String(served[1].code)).toBe('abc');
+      expect(() => served[1].toJSON()).not.toThrow();
     });
   });
 });
