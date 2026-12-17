@@ -321,17 +321,22 @@ function FiltersParser(model, timezone, options, user) {
       query = uncastQuery;
     }
 
+    // The condition itself stays, since on a reference holding several keys a visible one that
+    // matches does not mean the whole reference does.
     return {
-      aggregator: 'or',
+      aggregator: 'and',
       conditions: [
+        condition,
         {
-          aggregator: 'and',
-          conditions: [condition, { field: condition.field, operator: 'equal', value: null }],
-        },
-        {
-          field: fieldName,
-          operator: 'in',
-          value: await FiltersParser.relatedKeys(field, { $and: [query, scope] }, options),
+          aggregator: 'or',
+          conditions: [
+            { field: condition.field, operator: 'equal', value: null },
+            {
+              field: fieldName,
+              operator: 'in',
+              value: await FiltersParser.relatedKeys(field, { $and: [query, scope] }, options),
+            },
+          ],
         },
       ],
     };

@@ -861,6 +861,24 @@ describe('service > related records scope', () => {
     });
   });
 
+  describe('when filtering on a reference holding several related records', () => {
+    it('does not match a negated key the reference holds beside another visible key', async () => {
+      expect.assertions(1);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => (
+        collectionName === 'RrsTransaction'
+          ? { field: 'amount', operator: 'less_than', value: 25 }
+          : null));
+      appliesSpy.mockImplementation(async (_user, collectionName) => collectionName === 'RrsTransaction');
+      const filters = JSON.stringify({ field: 'transactions', operator: 'not_equal', value: IN_SCOPE_TX });
+      const conditions = await FiltersParser.scopedConditions(
+        AccountModel, { filters, timezone }, options, user,
+      );
+
+      expect(await AccountModel.find({ $and: conditions }).lean()).toStrictEqual([]);
+    });
+  });
+
   describe('when a chart filters on a field of a related record', () => {
     const lineChart = (value) => new LineStatGetter(TransactionModel, {
       timezone,
