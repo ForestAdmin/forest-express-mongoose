@@ -1492,6 +1492,26 @@ describe('service > related records scope', () => {
     });
   });
 
+  describe('when an update fails for an unexpected reason', () => {
+    it('logs the error', async () => {
+      expect.assertions(2);
+
+      const errorSpy = jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
+      const { exec } = mongoose.Query.prototype;
+      jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementation(function failUpdate(...args) {
+        if (this.op !== 'findOneAndUpdate') return exec.apply(this, args);
+        return Promise.reject(new Error('connection lost'));
+      });
+
+      await expect(new ResourceUpdater(
+        TransactionModel, { timezone, recordId: IN_SCOPE_TX }, { amount: 10 }, user,
+      ).perform()).rejects.toThrow('connection lost');
+      expect(errorSpy).toHaveBeenCalledWith(
+        `Cannot update the RrsTransaction #${IN_SCOPE_TX} because of an unexpected issue: Error: connection lost`,
+      );
+    });
+  });
+
   describe('when listing the records of a has-many relation', () => {
     it('serves empty the related records of the listed records outside their collection scope', async () => {
       expect.assertions(1);
