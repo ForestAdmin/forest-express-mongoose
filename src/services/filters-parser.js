@@ -310,11 +310,16 @@ function FiltersParser(model, timezone, options, user) {
     // Parsed as the reference itself is, so a value that names no key matches none, as unscoped.
     const [matchingKey] = Object.values(await this.perform(JSON.stringify(condition)));
     const relatedModel = utils.getReferenceModel(options, field.reference);
-    // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
-    const query = relatedModel.find().cast(
-      relatedModel,
-      { [utils.getReferenceField(field.reference)]: matchingKey },
-    );
+    const uncastQuery = { [utils.getReferenceField(field.reference)]: matchingKey };
+    let query;
+    try {
+      // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
+      query = relatedModel.find().cast(relatedModel, uncastQuery);
+    } catch (error) {
+      if (error.name !== 'CastError') throw error;
+      // A value no key can take is left as written, so the aggregate matches no key.
+      query = uncastQuery;
+    }
 
     return {
       aggregator: 'or',
