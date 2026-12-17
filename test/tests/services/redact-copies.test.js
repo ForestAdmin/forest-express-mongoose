@@ -334,6 +334,35 @@ describe('service > redact copies', () => {
       expect(String(route.grid[0][0].buyerKey)).toBe(BOB);
     });
 
+    it.each([
+      ['mixed', mongoose.Schema.Types.Mixed, String, 'c1'],
+      ['nested', { tenant: Number }, { tenant: Number }, { tenant: 1 }],
+    ])('serves a related record embedded whole, its model having %s keys', async (kind, keyType, heldType, key) => {
+      expect.assertions(5);
+      const name = `RcBuyer${kind}`;
+      const Buyer = define(name, { _id: keyType, country: String, sponsor: ref }, [{ field: 'country', type: 'String' }, reference('sponsor')]);
+      const embedded = new mongoose.Schema({ _id: heldType, country: String, sponsor: ref });
+      embedded.virtual('payerKey').get(function payerKey() { return this.parent().payer; });
+      const Deal = define(`RcDeal${kind}`, {
+        customer: { type: embedded, ref: name }, payer: ref,
+      }, [reference('customer', name), reference('payer')]);
+      const deal = Deal.hydrate({ _id: HIDDEN, payer: BOB, customer: { _id: key, country: 'FR', sponsor: BOB } });
+
+      const unscoped = await serveOne(Deal, deal);
+      expect([unscoped.customer.country, unscoped.customer.sponsor]).toStrictEqual(['FR', null]);
+      expect(unscoped.customer.payerKey).toBeNull();
+      expect(String(deal.customer.sponsor)).toBe(BOB);
+
+      await Buyer.deleteMany({});
+      await Buyer.create({ _id: key, country: 'FR' });
+      Interface.scopeManager.scopeAppliesToRelatedRecords
+        .mockImplementation(async (_user, collectionName) => collectionName === name);
+      Interface.scopeManager.getScopeForUser.mockResolvedValue({ field: 'country', operator: 'equal', value: 'FR' });
+      const scoped = await serveOne(Deal, deal);
+      expect(scoped === deal).toBe(true);
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
     it('leaves alone the subdocuments of another document held in a mixed path', async () => {
       expect.assertions(2);
       const Cart = define('RcCart', { stops: [new mongoose.Schema({ city: String })] }, []);

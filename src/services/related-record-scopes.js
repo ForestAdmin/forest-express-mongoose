@@ -108,8 +108,14 @@ function hasObjectKeys(model, referencedKey) {
     || ['Mixed', 'Embedded'].includes(schema?.path(referencedKey)?.instance);
 }
 
-// A key declared with a schema of its own is loaded as a subdocument.
-const isKeySubdocument = (value, objectKeys) => Boolean(objectKeys && value?.$isSingleNested);
+// A key declared with a schema of its own is loaded as a subdocument. One whose schema declares an
+// `_id`, rather than mongoose adding it, is a related record embedded whole.
+function isKeySubdocument(value, objectKeys) {
+  if (!objectKeys || !value.$isSingleNested) return false;
+  const { schema } = value;
+  return !['nested', 'real'].includes(schema.pathType('_id'))
+    || Boolean(schema.path('_id')?.options.auto);
+}
 
 // A key as stored: without the virtuals of its schema, nor the `_id` mongoose adds to a
 // subdocument when the key of the related model has none.
@@ -244,10 +250,7 @@ function relatedRecordsOf(model, record, hidden) {
   return heldReferences(schema)
     .map((field) => {
       const path = Flattener.unflattenFieldName(field.field);
-      const relatedModel = utils.getReferenceModel(opts, field.reference);
-      const objectKeys = hasObjectKeys(relatedModel, utils.getReferenceField(field.reference));
-      const related = valueAt(record, path);
-      return [path, isKeySubdocument(related, objectKeys) ? null : related, relatedModel];
+      return [path, valueAt(record, path), utils.getReferenceModel(opts, field.reference)];
     })
     .filter(([path, related, relatedModel]) => relatedModel && isRelatedRecord(related)
       && !hidden.get(record)?.has(path));
@@ -261,11 +264,16 @@ function holdsHidden(model, record, hidden, seen = new Set()) {
     .some(([, related, relatedModel]) => holdsHidden(relatedModel, related, hidden, seen));
 }
 
-/** A copy of a record and of the related records it holds, with the hidden ones empty. */
-function copyWithoutHidden(model, record, hidden, copies = new Map()) {
+/**
+ * A copy of a record with the hidden ones it holds empty, the related records holding some copied
+ * too.
+ * @param {object} [source] what to copy: a related record embedded in the copy of another one has
+ * that copy as parent already
+ */
+function copyWithoutHidden(model, record, hidden, copies = new Map(), source = record) {
   if (copies.has(record)) return copies.get(record);
 
-  const copy = copyObject(record);
+  const copy = copyObject(source);
   copies.set(record, copy);
 
   // A smart field value an earlier serialization wrote may come from a record hidden here. One
@@ -277,9 +285,12 @@ function copyWithoutHidden(model, record, hidden, copies = new Map()) {
     .forEach((field) => { delete copy[field.field]; });
 
   (hidden.get(record) ?? []).forEach((path) => writeOnCopy(copy, path, null));
-  relatedRecordsOf(model, record, hidden).forEach(([path, related, relatedModel]) => {
-    writeOnCopy(copy, path, copyWithoutHidden(relatedModel, related, hidden, copies));
-  });
+  relatedRecordsOf(model, record, hidden)
+    .filter(([, related, relatedModel]) => holdsHidden(relatedModel, related, hidden))
+    .forEach(([path, related, relatedModel]) => {
+      const held = valueAt(copy, path);
+      writeOnCopy(copy, path, copyWithoutHidden(relatedModel, related, hidden, copies, held));
+    });
   return copy;
 }
 
