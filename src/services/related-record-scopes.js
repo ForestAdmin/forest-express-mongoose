@@ -1,3 +1,4 @@
+import { inspect } from 'util';
 import _ from 'lodash';
 import Interface from 'forest-express';
 import utils from '../utils/schema';
@@ -5,7 +6,7 @@ import Flattener from './flattener';
 import FiltersParser from './filters-parser';
 import { isObjectId } from '../utils/object-id';
 import {
-  copyObject, storeAt, valueAt, writeOnCopy,
+  copyObject, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
@@ -84,13 +85,6 @@ export async function visibleJoinedRowsStages(field, user, timezone, options) {
   ];
 }
 
-// A populated relation holds the related document, an unpopulated one its key.
-function keyOf(value, referencedKey) {
-  if (value === null || value === undefined) return value;
-  if (typeof value !== 'object' || isObjectId(value)) return value;
-  return value[referencedKey];
-}
-
 // A related record, rather than its key: an ObjectId, or another BSON value such as a UUID.
 const isRelatedRecord = (value) => _.isObject(value) && !Buffer.isBuffer(value)
   && !value._bsontype && !_.isEmpty(value);
@@ -103,14 +97,24 @@ function emptyPath(record, path) {
   if (!_.isNil(valueAt(record, path))) storeAt(record, path, null);
 }
 
-// A key that is an object itself reads the same as another one only when written out.
-const textOf = (key) => (_.isPlainObject(key) ? JSON.stringify(key) : String(key));
+// Keys that are objects themselves compare once written out, whatever values they hold.
+const textOf = (key) => (_.isPlainObject(key) ? inspect(key, { depth: null }) : String(key));
 
 // Whether the keys of a model may be objects, so that an object with no key may be one itself.
 function hasObjectKeys(model, referencedKey) {
-  const schema = model?.schema;
+  const schema = referencedKey && model?.schema;
   return schema?.pathType(referencedKey) === 'nested'
     || ['Mixed', 'Embedded'].includes(schema?.path(referencedKey)?.instance);
+}
+
+// A populated relation holds the related document, an unpopulated one its key.
+function keyOf(value, referencedKey, objectKeys) {
+  if (!_.isObject(value) || isObjectId(value)) return value;
+  const key = valuesOf(value)[referencedKey];
+  if (!_.isNil(key)) return key.$__ ? key.toObject() : key;
+  if (!objectKeys) return key;
+  if (value.$isSingleNested) return value.toObject();
+  return _.isPlainObject(value) ? value : key;
 }
 
 // The references a record holds whose keys follow their related collection's scope.
@@ -142,11 +146,7 @@ async function redactLoadedRecords(
 
     const relatedModel = utils.getReferenceModel(opts, field.reference);
     const objectKeys = hasObjectKeys(relatedModel, referencedKey);
-    const keyAt = (record) => {
-      const value = valueAt(record, path);
-      const key = keyOf(value, referencedKey);
-      return _.isNil(key) && objectKeys && _.isPlainObject(value) ? value : key;
-    };
+    const keyAt = (record) => keyOf(valueAt(record, path), referencedKey, objectKeys);
     const isWithoutKey = (record) => _.isNil(keyAt(record))
       && isRelatedRecord(valueAt(record, path));
     const loaded = unseen.filter((record) => !_.isNil(keyAt(record)) || isWithoutKey(record));

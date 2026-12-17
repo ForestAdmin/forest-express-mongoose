@@ -43,11 +43,22 @@ export function storeAt(record, path, value) {
   valuesOf(holder)[_.last(names)] = value;
 }
 
+const isArrayOfSubdocuments = (held) => Array.isArray(held)
+  && (held.isMongooseDocumentArray || held.some(isArrayOfSubdocuments));
+
+// A subdocument of an array reaches its document through the array too.
+function linkToArray(array) {
+  Array.from(array).forEach((held) => {
+    if (Array.isArray(held)) linkToArray(held);
+    else if (held?.__parentArray) setOwn(held, '__parentArray', array);
+  });
+}
+
 /**
  * What the copy of a document holds where the document holds `held`: its subdocuments read their
  * parent, which must be the copy, wherever they sit: in a nested object, an array or a map.
  */
-function heldByCopy(held, path, document, copy) {
+function heldByCopy(held, path, document, copy, type = document.schema.path(path)) {
   if (!_.isObject(held)) return held;
 
   if (held.$__) {
@@ -60,17 +71,22 @@ function heldByCopy(held, path, document, copy) {
     return subdocument;
   }
 
-  const heldInside = (value) => heldByCopy(value, path, document, copy);
-  const type = document.schema.path(path);
-  if (held.isMongooseDocumentArray) {
+  if (isArrayOfSubdocuments(held)) {
+    // An array at a path the schema does not declare has no type to build another one with.
+    if (!type?.cast) return held;
+    const copied = (value) => (Array.isArray(value)
+      ? Array.from(value, copied) : heldByCopy(value, path, document, copy, type));
     // Given subdocuments that already have the right parent, the schema keeps them.
-    return type.cast(Array.from(held, heldInside), copy, true);
+    const array = type.cast(copied(held), copy, true, undefined, { path: held.$path?.() ?? path });
+    linkToArray(array);
+    return array;
   }
   if (held instanceof Map && held.$__schemaType) {
     const map = new held.constructor({}, path, copy, held.$__schemaType);
     // Not the map's own `set`, which would cast the value and mark the copy as modified.
     Map.prototype.forEach.call(held, (value, key) => {
-      Map.prototype.set.call(map, key, heldInside(value));
+      const copied = heldByCopy(value, `${path}.${key}`, document, copy, held.$__schemaType);
+      Map.prototype.set.call(map, key, copied);
     });
     return map;
   }
@@ -97,9 +113,19 @@ export function copyObject(value) {
   return copy;
 }
 
+// Whether the getters of a holder read another value than the null it stores, or throw on it.
+function hidesNull(holder, name) {
+  try {
+    return !_.isNil(holder[name]);
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Writes a value on a copy, at a path whose objects are copied too, running neither the setters
- * nor the getters of its schema. Set as the holder's own, it also stands before a getter.
+ * Writes a value on a copy, at a path whose objects are copied too, without running the setters of
+ * its schema. Its accessors stay in place, so that a copy can still be set and saved, unless they
+ * read something where the value was emptied: the null is then set as the holder's own.
  */
 export function writeOnCopy(copy, path, value) {
   const names = namesOf(copy, path);
@@ -112,7 +138,7 @@ export function writeOnCopy(copy, path, value) {
     const values = valuesOf(holder);
     if (index === names.length - 1) {
       setOwn(values, name, value);
-      setOwn(holder, name, value);
+      if (value === null && hidesNull(holder, name)) setOwn(holder, name, value);
     } else {
       setOwn(values, name, copyObject(values[name]));
       holder = values[name];

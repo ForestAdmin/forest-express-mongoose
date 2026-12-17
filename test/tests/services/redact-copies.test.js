@@ -252,7 +252,8 @@ describe('service > redact copies', () => {
     const reference = (field, name = 'RcClient') => ({ field, type: 'String', reference: `${name}._id` });
     const define = (name, definition, fields) => {
       Interface.Schemas.schemas[name] = { ...Interface.Schemas.schemas.RcOrder, name, fields };
-      return mongoose.models[name] || mongoose.model(name, new mongoose.Schema(definition));
+      return mongoose.models[name] || mongoose.model(name, (
+        definition instanceof mongoose.Schema ? definition : new mongoose.Schema(definition)));
     };
     const serveOne = async (model, record) => {
       const [served] = await redactCopies(model, [record], user, { timezone });
@@ -309,6 +310,115 @@ describe('service > redact copies', () => {
 
       expect([served.buyer.name, served.buyer.sponsor]).toStrictEqual(['Alice', null]);
       expect(String(bill.buyer.sponsor)).toBe(BOB);
+    });
+
+    it('copies the subdocuments of arrays held in an array or a map', async () => {
+      expect.assertions(6);
+      const item = new mongoose.Schema({ city: String });
+      item.virtual('buyerKey').get(function buyerKey() { return this.ownerDocument().buyer; });
+      const Route = define('RcRoute', {
+        buyer: ref, grid: [[item]], byName: { type: Map, of: [item] }, stops: [item],
+      }, [reference('buyer')]);
+      const route = Route.hydrate({
+        _id: HIDDEN, buyer: BOB, grid: [[{ city: 'Lyon' }]], byName: { first: [{ city: 'Nice' }] }, stops: [{ city: 'Metz' }],
+      });
+
+      const served = await serveOne(Route, route);
+
+      const held = [served.grid[0][0], served.byName.get('first')[0], served.stops[0]];
+      expect(held.map(({ city }) => city)).toStrictEqual(['Lyon', 'Nice', 'Metz']);
+      expect(held.map(({ buyerKey }) => buyerKey)).toStrictEqual(allNull);
+      expect(served.modifiedPaths()).toStrictEqual([]);
+      expect(served.stops[0].parentArray() === served.stops).toBe(true);
+      expect(route.stops[0].parentArray() === route.stops).toBe(true);
+      expect(String(route.grid[0][0].buyerKey)).toBe(BOB);
+    });
+
+    it('serves a document holding subdocuments its schema does not declare', async () => {
+      expect.assertions(2);
+      const Loose = define('RcLoose', new mongoose.Schema({
+        buyer: ref, stops: [new mongoose.Schema({ city: String })],
+      }, { strict: false }), [reference('buyer')]);
+      const loose = new Loose({ buyer: BOB, stops: [{ city: 'Lyon' }] });
+      loose.set('extra', loose.stops);
+
+      const served = await serveOne(Loose, loose);
+
+      expect(served.buyer).toBeNull();
+      expect(served.get('extra')[0].city).toBe('Lyon');
+    });
+
+    it('serves a copy whose emptied reference can be set and saved', async () => {
+      expect.assertions(3);
+      const Parcel = define('RcBox', { buyer: ref }, [reference('buyer')]);
+      const parcel = await new Parcel({ buyer: BOB }).save();
+
+      const served = await serveOne(Parcel, parcel);
+      served.buyer = ALICE;
+      await served.save();
+
+      expect(String(served.buyer)).toBe(ALICE);
+      expect(String((await Parcel.findById(parcel._id)).buyer)).toBe(ALICE);
+      expect(String(parcel.buyer)).toBe(BOB);
+    });
+
+    it('keeps the getter of a visible related record on a copy', async () => {
+      expect.assertions(2);
+      const Gift = define('RcGift', {
+        buyer: { ...ref, get: (buyer) => (buyer?.name ? { _id: buyer._id, name: '***' } : buyer) }, payer: ref,
+      }, [reference('buyer'), reference('payer')]);
+      const gift = new Gift({ buyer: await Client.findById(ALICE), payer: BOB });
+
+      const served = await serveOne(Gift, gift);
+
+      expect(served.payer).toBeNull();
+      expect(served.buyer.name).toBe('***');
+    });
+
+    it('serves a record whose reference names no key', async () => {
+      expect.assertions(1);
+      const Memo = define('RcMemo', { buyer: ref }, [{ field: 'buyer', type: 'String', reference: 'RcClient' }]);
+      const memo = new Memo({ buyer: ALICE });
+      Interface.scopeManager.scopeAppliesToRelatedRecords.mockResolvedValue(false);
+
+      expect(await serveOne(Memo, memo) === memo).toBe(true);
+    });
+
+    it('empties a related record that refers back to itself and has no key', async () => {
+      expect.assertions(1);
+      define('RcPlace', { _id: mongoose.Schema.Types.Mixed, country: String }, [{ field: 'country', type: 'String' }]);
+      const Stay = define('RcStay', { place: { type: mongoose.Schema.Types.Mixed, ref: 'RcPlace' } }, [reference('place', 'RcPlace')]);
+      Interface.scopeManager.scopeAppliesToRelatedRecords.mockResolvedValue(true);
+      Interface.scopeManager.getScopeForUser.mockResolvedValue({ field: 'country', operator: 'equal', value: 'FR' });
+      const place = { country: 'FR' };
+      place.self = place;
+
+      expect((await serveOne(Stay, { _id: VISIBLE, place })).place).toBeNull();
+    });
+
+    it.each([
+      ['nested', () => ({ tenant: Number, code: Number })],
+      ['embedded', () => new mongoose.Schema({ tenant: Number, code: Number }, { _id: false })],
+    ])('checks a %s key, loaded alone or with its record', async (kind, keyDefinition) => {
+      expect.assertions(2);
+      const name = `RcDepot${kind}`;
+      const Depot = define(name, { _id: keyDefinition(), country: String }, [{ field: 'country', type: 'String' }]);
+      const Visit = define(`RcTour${kind}`, { depot: { type: keyDefinition(), ref: name } }, [reference('depot', name)]);
+      Interface.scopeManager.scopeAppliesToRelatedRecords.mockResolvedValue(true);
+      Interface.scopeManager.getScopeForUser.mockResolvedValue({ field: 'country', operator: 'equal', value: 'FR' });
+      await Depot.deleteMany({});
+      await Depot.create([
+        { _id: { tenant: 1, code: 2 }, country: 'FR' }, { _id: { tenant: 1, code: 3 }, country: 'US' },
+      ]);
+      const depots = await Depot.find().sort({ country: 1 });
+
+      const whole = await redactCopies(Visit, depots
+        .map((depot) => ({ depot })), user, { timezone });
+      const alone = await redactCopies(Visit, depots
+        .map(({ _id: { tenant, code } }) => ({ depot: { tenant, code } })), user, { timezone });
+
+      expect(whole.map(({ depot }) => depot?.country ?? null)).toStrictEqual(['FR', null]);
+      expect(alone.map(({ depot }) => depot?.code ?? null)).toStrictEqual([2, null]);
     });
 
     it('checks a key that is an object itself', async () => {
