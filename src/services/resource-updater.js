@@ -45,6 +45,7 @@ class ResourceUpdater {
     try {
       updatedRecord = await query.lean().exec();
     } catch (error) {
+      if (error.name === 'ValidationError') throw error;
       if (error.message.indexOf('Cast to') > -1 && error.message.indexOf('failed for value') > -1) {
         Interface.logger.warn(`Cannot update the ${modelName} #${recordId} because of a "type" key usage (which is a reserved keyword in Mongoose).`);
       } else {

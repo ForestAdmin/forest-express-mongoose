@@ -34,6 +34,9 @@ const CUSTOMER_SCOPE = { field: 'country', operator: 'equal', value: 'FR' };
 const AS_STORED = { redactRelatedRecords: false };
 const PAID_AT = new Date('2026-11-10T10:00:00Z');
 
+// Set by a test to make the customers' `pre('find')` hook leave Bob out.
+let hideBobOnFind = false;
+
 const listParams = {
   fields: { RrsTransaction: '_id,amount,beneficiary' },
   page: { number: '1', size: '30' },
@@ -62,6 +65,11 @@ describe('service > related records scope', () => {
             { field: 'amount', type: 'Number' },
             { field: 'paidAt', type: 'Date' },
             { field: 'beneficiary', type: 'String', reference: 'RrsCustomer._id' },
+            { field: 'payer', type: 'String', reference: 'RrsCustomer._id' },
+            { field: 'details@@@payee', type: 'String', reference: 'RrsCustomer._id' },
+            {
+              field: 'smartPayee', type: 'String', reference: 'RrsCustomer._id', isVirtual: true,
+            },
           ],
         },
         RrsCustomer: {
@@ -95,7 +103,7 @@ describe('service > related records scope', () => {
 
     await mongooseConnect();
 
-    CustomerModel = mongoose.model('RrsCustomer', new mongoose.Schema({
+    const customerSchema = new mongoose.Schema({
       _id: { type: 'ObjectId' },
       name: { type: String },
       country: { type: String },
@@ -104,12 +112,18 @@ describe('service > related records scope', () => {
       sponsor: { type: mongoose.Types.ObjectId },
       referredBy: { type: 'ObjectId' },
       meta: { owner: { type: 'ObjectId' } },
-    }), 'rrs_customers');
+    });
+    customerSchema.pre('find', function leaveOutBob() {
+      if (hideBobOnFind) this.and([{ name: { $ne: 'Bob' } }]);
+    });
+    CustomerModel = mongoose.model('RrsCustomer', customerSchema, 'rrs_customers');
     TransactionModel = mongoose.model('RrsTransaction', new mongoose.Schema({
       _id: { type: 'ObjectId' },
-      amount: { type: Number },
+      amount: { type: Number, min: 0 },
       paidAt: { type: Date },
       beneficiary: { type: 'ObjectId', ref: 'RrsCustomer' },
+      payer: { type: mongoose.Types.ObjectId },
+      details: { payee: { type: 'ObjectId' } },
     }), 'rrs_transactions');
     AccountModel = mongoose.model('RrsAccount', new mongoose.Schema({
       _id: { type: 'ObjectId' },
@@ -590,6 +604,35 @@ describe('service > related records scope', () => {
       expect(records).toStrictEqual([]);
     });
 
+    it('matches a related record inside its collection scope in a has-many relation', async () => {
+      expect.assertions(1);
+
+      const params = {
+        recordId: ACCOUNT_ID,
+        associationName: 'transactions',
+        timezone,
+        page: { number: '1', size: '10' },
+        filters: JSON.stringify({ field: 'beneficiary:name', operator: 'equal', value: 'Alice' }),
+      };
+      const [records] = await new HasManyGetter(
+        AccountModel, TransactionModel, options, params, user,
+      ).perform();
+
+      expect(records.map((record) => String(record._id))).toStrictEqual([IN_SCOPE_TX]);
+    });
+
+    it('sums a row whose related record is inside its collection scope in a value chart', async () => {
+      expect.assertions(1);
+
+      const params = {
+        timezone,
+        filter: { field: 'beneficiary:name', operator: 'equal', value: 'Alice' },
+      };
+      const result = await new ValueStatGetter(TransactionModel, params, options, user).perform();
+
+      expect(result).toStrictEqual({ value: { countCurrent: 1 } });
+    });
+
     it('does not sum a row on the hidden value of its related record in a value chart', async () => {
       expect.assertions(1);
 
@@ -667,6 +710,35 @@ describe('service > related records scope', () => {
       ).perform();
 
       expect(records).toStrictEqual([]);
+    });
+  });
+
+  describe('when filtering on the reference to a related record in a has-many relation', () => {
+    const listedChildren = async (operator, value) => {
+      const params = {
+        recordId: ACCOUNT_ID,
+        associationName: 'transactions',
+        timezone,
+        page: { number: '1', size: '10' },
+        filters: JSON.stringify({ field: 'beneficiary', operator, value }),
+      };
+      const [records] = await new HasManyGetter(
+        AccountModel, TransactionModel, options, params, user,
+      ).perform();
+      return records.map((record) => String(record._id));
+    };
+
+    it('matches the key of a related record inside its collection scope', async () => {
+      expect.assertions(1);
+
+      expect(await listedChildren('equal', IN_SCOPE_ID)).toStrictEqual([IN_SCOPE_TX]);
+    });
+
+    it('matches keys given as comma-separated text', async () => {
+      expect.assertions(1);
+
+      expect(await listedChildren('in', `${IN_SCOPE_ID},${OUT_OF_SCOPE_ID}`))
+        .toStrictEqual([IN_SCOPE_TX]);
     });
   });
 
@@ -901,6 +973,215 @@ describe('service > related records scope', () => {
         [IN_SCOPE_TX, 'Alice'],
         [OUT_OF_SCOPE_TX, null],
       ]);
+    });
+  });
+
+  describe('when filtering on a reference typed mongoose.Types.ObjectId', () => {
+    it('matches as present the rows whose related record is inside its collection scope', async () => {
+      expect.assertions(1);
+
+      await TransactionModel.updateOne({ _id: IN_SCOPE_TX }, { payer: IN_SCOPE_ID });
+      try {
+        const params = {
+          ...listParams,
+          filters: JSON.stringify({ field: 'payer', operator: 'present', value: null }),
+        };
+        const [records] = await new ResourcesGetter(TransactionModel, options, params, user)
+          .perform();
+
+        expect(records.map((record) => String(record._id))).toStrictEqual([IN_SCOPE_TX]);
+      } finally {
+        await TransactionModel.updateOne({ _id: IN_SCOPE_TX }, { $unset: { payer: 1 } });
+      }
+    });
+  });
+
+  describe('when parsing an equality to null', () => {
+    it('matches a null value on a Number field', async () => {
+      expect.assertions(1);
+
+      const parser = new FiltersParser(CustomerModel, timezone, options);
+
+      expect(await parser.perform(JSON.stringify({ field: 'points', operator: 'equal', value: null })))
+        .toStrictEqual({ points: null });
+    });
+  });
+
+  describe('when filtering on a smart relationship', () => {
+    it('leaves its condition to the customer code', async () => {
+      expect.assertions(1);
+
+      const condition = { field: 'smartPayee', operator: 'equal', value: OUT_OF_SCOPE_ID };
+      const parser = new FiltersParser(TransactionModel, timezone, options, user);
+
+      expect(await parser.replaceAllReferences(JSON.stringify(condition))).toStrictEqual(condition);
+    });
+  });
+
+  describe('when the related model hides records from find', () => {
+    beforeEach(() => { hideBobOnFind = true; });
+    afterEach(() => { hideBobOnFind = false; });
+
+    it('does not match a related record its find hook leaves out', async () => {
+      expect.assertions(1);
+
+      appliesSpy.mockResolvedValue(false);
+      const params = {
+        ...listParams,
+        filters: JSON.stringify({ field: 'beneficiary:name', operator: 'equal', value: 'Bob' }),
+      };
+      const [records] = await new ResourcesGetter(TransactionModel, options, params, user)
+        .perform();
+
+      expect(records).toStrictEqual([]);
+    });
+  });
+
+  describe("when the user's own scope crosses a scoped relation", () => {
+    const TRANSACTION_SCOPE = { field: 'beneficiary:country', operator: 'equal', value: 'DE' };
+
+    beforeEach(() => {
+      getScopeSpy.mockImplementation(async (_user, collectionName) => {
+        if (collectionName === 'RrsCustomer') return CUSTOMER_SCOPE;
+        return collectionName === 'RrsTransaction' ? TRANSACTION_SCOPE : null;
+      });
+    });
+
+    it('keeps the rows the scope allows and serves their hidden related record empty', async () => {
+      expect.assertions(1);
+
+      const [records] = await new ResourcesGetter(TransactionModel, options, listParams, user)
+        .perform();
+
+      expect(beneficiaries(records)).toStrictEqual([[OUT_OF_SCOPE_TX, null]]);
+    });
+
+    it('lets the user update a row the scope allows', async () => {
+      expect.assertions(1);
+
+      const record = await new ResourceUpdater(
+        TransactionModel, { timezone, recordId: OUT_OF_SCOPE_TX }, { amount: 20 }, user,
+      ).perform();
+
+      expect(String(record._id)).toBe(OUT_OF_SCOPE_TX);
+    });
+
+    it('keeps the rows the scope allows in a has-many relation', async () => {
+      expect.assertions(1);
+
+      const params = {
+        recordId: ACCOUNT_ID,
+        associationName: 'transactions',
+        timezone,
+        page: { number: '1', size: '10' },
+      };
+      const [records] = await new HasManyGetter(
+        AccountModel, TransactionModel, options, params, user,
+      ).perform();
+
+      expect(beneficiaries(records)).toStrictEqual([[OUT_OF_SCOPE_TX, null]]);
+    });
+  });
+
+  describe('when the related scope itself crosses a relation', () => {
+    it('serves the related records its condition on their own related record allows', async () => {
+      expect.assertions(1);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => (
+        collectionName === 'RrsCustomer'
+          ? { field: 'referredBy:country', operator: 'equal', value: 'FR' }
+          : null));
+
+      await whileAliceReferredBy(UNREFERENCED_ID, async () => {
+        const [records] = await new ResourcesGetter(TransactionModel, options, listParams, user)
+          .perform();
+
+        expect(beneficiaries(records)).toStrictEqual([
+          [IN_SCOPE_TX, 'Alice'],
+          [OUT_OF_SCOPE_TX, null],
+          [NO_BENEFICIARY_TX, null],
+        ]);
+      });
+    });
+  });
+
+  describe('when a flattened reference of the listed record points to a related record', () => {
+    const whilePayee = async (payeeId, run) => {
+      await TransactionModel.updateOne({ _id: IN_SCOPE_TX }, { 'details.payee': payeeId });
+      try {
+        await run();
+      } finally {
+        await TransactionModel.updateOne({ _id: IN_SCOPE_TX }, { $unset: { details: 1 } });
+      }
+    };
+
+    it('serves empty the key of a related record outside its collection scope', async () => {
+      expect.assertions(1);
+
+      await whilePayee(OUT_OF_SCOPE_ID, async () => {
+        const params = { recordId: IN_SCOPE_TX, timezone };
+        const record = await new ResourceGetter(TransactionModel, params, user).perform();
+
+        expect(record.details.payee).toBeNull();
+      });
+    });
+
+    it('keeps the key of a related record inside its collection scope', async () => {
+      expect.assertions(1);
+
+      await whilePayee(UNREFERENCED_ID, async () => {
+        const params = { recordId: IN_SCOPE_TX, timezone };
+        const record = await new ResourceGetter(TransactionModel, params, user).perform();
+
+        expect(String(record.details.payee)).toBe(UNREFERENCED_ID);
+      });
+    });
+
+    it('is not searched by key', async () => {
+      expect.assertions(1);
+
+      Interface.Schemas.schemas.RrsTransaction.searchFields = undefined;
+      try {
+        await whilePayee(UNREFERENCED_ID, async () => {
+          const params = { ...listParams, search: UNREFERENCED_ID };
+          const [records] = await new ResourcesGetter(TransactionModel, options, params, user)
+            .perform();
+
+          expect(records).toStrictEqual([]);
+        });
+      } finally {
+        Interface.Schemas.schemas.RrsTransaction.searchFields = [];
+      }
+    });
+  });
+
+  describe('when the check of a related record fails after an update is saved', () => {
+    it('serves the related record empty and warns', async () => {
+      expect.assertions(2);
+
+      jest.spyOn(CustomerModel, 'aggregate').mockRejectedValueOnce(new Error('aggregate failed'));
+
+      const record = await new ResourceUpdater(
+        TransactionModel, { timezone, recordId: IN_SCOPE_TX }, { amount: 10 }, user,
+      ).perform();
+
+      expect(record.beneficiary).toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Related RrsCustomer records served empty, their scope could not be checked: aggregate failed',
+      );
+    });
+  });
+
+  describe('when an update is refused by a validator of the model', () => {
+    it('logs no error', async () => {
+      expect.assertions(2);
+
+      const errorSpy = jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
+
+      await expect(new ResourceUpdater(
+        TransactionModel, { timezone, recordId: IN_SCOPE_TX }, { amount: -1 }, user,
+      ).perform()).rejects.toThrow('Validation failed');
+      expect(errorSpy).not.toHaveBeenCalled();
     });
   });
 

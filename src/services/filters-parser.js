@@ -124,7 +124,9 @@ function FiltersParser(model, timezone, options, user) {
       case mongooseTypes.Boolean:
         return parseBoolean;
       case 'ObjectId':
+      case 'objectid':
       case mongooseTypes.ObjectId:
+      case options.Mongoose.Types.ObjectId:
         return parseObjectId;
       case 'String':
       case String:
@@ -197,7 +199,7 @@ function FiltersParser(model, timezone, options, user) {
       case 'blank':
         return { $in: [null, ''] };
       case 'equal':
-        return parseFct(value);
+        return value === null ? null : parseFct(value);
       case 'in':
         return (Array.isArray(value))
           ? { $in: parseFct(value) }
@@ -255,18 +257,23 @@ function FiltersParser(model, timezone, options, user) {
     // A key the related record holds follows its own collection's scope, as on the listed record.
     const subCondition = await subModelFilterParser
       .restrictReferenceKeyCondition(newCondition, subFieldName);
-    // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
-    const query = subModel.find().cast(
-      subModel,
-      await subModelFilterParser.perform(JSON.stringify(subCondition)),
-    );
+    const referencedKey = utils.getReferenceField(field.reference);
+    // `find` casts the values and runs the related model's query hooks, as it did unscoped.
+    const matchingRecords = await subModel
+      .find(await subModelFilterParser.perform(JSON.stringify(subCondition)))
+      .select(referencedKey)
+      .lean();
+    const matchingKeys = matchingRecords.map((record) => record[referencedKey]);
     const scope = user
       ? await FiltersParser.relatedScopeCondition(field, user, timezone, options)
       : null;
 
     // A related record the scope hides matches no condition, whatever its operator.
-    const subModelIds = await FiltersParser
-      .relatedKeys(field, scope ? { $and: [query, scope] } : query, options);
+    const subModelIds = scope
+      ? await FiltersParser.relatedKeys(
+        field, { $and: [{ [referencedKey]: { $in: matchingKeys } }, scope] }, options,
+      )
+      : matchingKeys;
 
     const resultCondition = {
       field: fieldName,
@@ -302,7 +309,12 @@ function FiltersParser(model, timezone, options, user) {
 
     // Parsed as the reference itself is, so a value that names no key matches none, as unscoped.
     const [matchingKey] = Object.values(await this.perform(JSON.stringify(condition)));
-    const query = { [utils.getReferenceField(field.reference)]: matchingKey };
+    const relatedModel = utils.getReferenceModel(options, field.reference);
+    // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
+    const query = relatedModel.find().cast(
+      relatedModel,
+      { [utils.getReferenceField(field.reference)]: matchingKey },
+    );
 
     return {
       aggregator: 'or',
@@ -362,6 +374,27 @@ FiltersParser.relatedKeys = async (field, condition, options) => {
   const records = await relatedModel
     .aggregate([{ $match: condition }, { $project: { [referencedKey]: 1 } }]);
   return records.map((record) => record[referencedKey]);
+};
+
+/**
+ * The conditions of `params.filters` for `user`. When getScopedParams kept the caller's own scope
+ * apart, it is intersected as written, as agent v2 does: it decides which rows exist for them, so
+ * related scopes restrict only the request's filters.
+ */
+FiltersParser.scopedConditions = async (model, params, options, user) => {
+  const conditionsOf = async (parser, filters) => {
+    if (!filters) return [];
+    const replaced = await parser.replaceAllReferences(filters);
+    return [await parser.perform(JSON.stringify(replaced))];
+  };
+  const parser = new FiltersParser(model, params.timezone, options, user);
+  if (!params.scopeKeptApart) return conditionsOf(parser, params.filters);
+
+  const scopeParser = new FiltersParser(model, params.timezone, options);
+  return [
+    ...await conditionsOf(parser, params.requestFilters),
+    ...await conditionsOf(scopeParser, params.scopeFilters),
+  ];
 };
 
 FiltersParser.MATCHES_NOTHING = MATCHES_NOTHING;

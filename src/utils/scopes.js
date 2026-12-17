@@ -7,11 +7,15 @@ import utils from './schema';
  * resulting chart.
  */
 export default async function getScopedParams(params, model, user) {
-  const scopedFilters = await Interface.scopeManager.appendScopeForUser(
-    params.filters || (params.filter && JSON.stringify(params.filter)),
-    user,
-    utils.getModelName(model),
-  );
+  const requestFilters = params.filters || (params.filter && JSON.stringify(params.filter));
+  const collectionName = utils.getModelName(model);
+  const scopedFilters = await Interface.scopeManager
+    .appendScopeForUser(requestFilters, user, collectionName);
+  const scopeFilters = await Interface.scopeManager
+    .appendScopeForUser(undefined, user, collectionName);
 
-  return { ...params, filters: scopedFilters };
+  // `filters` keeps both, so a reader that does not tell them apart still applies the scope.
+  return {
+    ...params, filters: scopedFilters, requestFilters, scopeFilters, scopeKeptApart: true,
+  };
 }

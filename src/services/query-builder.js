@@ -12,6 +12,7 @@ class QueryBuilder {
     this._model = model;
     this._params = params;
     this._opts = opts;
+    this._user = user;
 
     this._schema = Interface.Schemas.schemas[utils.getModelName(this._model)];
     this._searchBuilder = new SearchBuilder(
@@ -99,9 +100,8 @@ class QueryBuilder {
   }
 
   async _addFiltersToQuery(jsonQuery) {
-    const newFilters = await this._filterParser.replaceAllReferences(this._params.filters);
-    const newFiltersString = JSON.stringify(newFilters);
-    jsonQuery.push(await this._filterParser.perform(newFiltersString));
+    jsonQuery.push(...await FiltersParser
+      .scopedConditions(this._model, this._params, this._opts, this._user));
   }
 
   _getSortChunks() {
