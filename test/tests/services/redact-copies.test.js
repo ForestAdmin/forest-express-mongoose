@@ -4,7 +4,7 @@ import mongooseConnect from '../../utils/mongoose-connect';
 import ResourcesGetter from '../../../src/services/resources-getter';
 import ResourceGetter from '../../../src/services/resource-getter';
 import ResourceUpdater from '../../../src/services/resource-updater';
-import { redactCopies } from '../../../src/services/related-record-scopes';
+import redactRelatedRecords, { redactCopies } from '../../../src/services/related-record-scopes';
 
 const user = { renderingId: 1, id: 7 };
 const timezone = 'Europe/Paris';
@@ -231,11 +231,11 @@ describe('service > redact copies', () => {
       expect(record.buyer).toBe(buyer);
     });
 
-    it('drops from a copy the smart field values an earlier serialization wrote', async () => {
+    it.each(['get', 'value'])('drops from a copy the smart field %s an earlier serialization wrote', async (getter) => {
       expect.assertions(2);
       const { fields } = Interface.Schemas.schemas.RcOrder;
       fields.push({
-        field: 'buyerName', type: 'String', isVirtual: true, get: ({ buyer }) => buyer?.name,
+        field: 'buyerName', type: 'String', isVirtual: true, [getter]: ({ buyer }) => buyer?.name,
       });
       const record = { _id: HIDDEN, buyer: { _id: new ObjectId(BOB), name: 'Bob' }, buyerName: 'Bob' };
 
@@ -244,6 +244,109 @@ describe('service > redact copies', () => {
 
       expect(served).toStrictEqual({ _id: HIDDEN, buyer: null });
       expect(record.buyerName).toBe('Bob');
+    });
+  });
+
+  describe('on schemas of their own', () => {
+    const ref = { type: 'ObjectId', ref: 'RcClient' };
+    const reference = (field, name = 'RcClient') => ({ field, type: 'String', reference: `${name}._id` });
+    const define = (name, definition, fields) => {
+      Interface.Schemas.schemas[name] = { ...Interface.Schemas.schemas.RcOrder, name, fields };
+      return mongoose.models[name] || mongoose.model(name, new mongoose.Schema(definition));
+    };
+    const serveOne = async (model, record) => {
+      const [served] = await redactCopies(model, [record], user, { timezone });
+      return served;
+    };
+
+    it('gives the copy as parent to subdocuments held in an object, an array or a map', async () => {
+      expect.assertions(8);
+      const item = new mongoose.Schema({ city: String, receiver: ref });
+      item.virtual('buyerKey').get(function buyerKey() { return this.ownerDocument().buyer; });
+      const Trip = define('RcTrip', {
+        buyer: ref, details: { stop: item }, stops: [item], byName: { type: Map, of: item },
+      }, [reference('buyer'), reference('details@@@stop@@@receiver')]);
+      const stop = { city: 'Lyon', receiver: BOB };
+      const trip = new Trip({
+        buyer: BOB, details: { stop }, stops: [stop], byName: { first: stop },
+      });
+
+      const served = await serveOne(Trip, trip);
+
+      const subdocuments = ({ details, stops, byName }) => (
+        [details.stop, stops[0], byName.get('first')]);
+      const allTrue = [true, true, true];
+      expect(subdocuments(served).map((held) => held.parent() === served)).toStrictEqual(allTrue);
+      expect(subdocuments(served).map(({ buyerKey }) => buyerKey)).toStrictEqual(allNull);
+      expect(subdocuments(served).map(({ city }) => city)).toStrictEqual(['Lyon', 'Lyon', 'Lyon']);
+      expect(served.details.stop.receiver).toBeNull();
+      expect(served.stops.id(trip.stops[0]._id).city).toBe('Lyon');
+      expect(() => served.toJSON({ virtuals: true })).not.toThrow();
+      expect(subdocuments(trip).map((held) => held.parent() === trip)).toStrictEqual(allTrue);
+      expect(subdocuments(trip).map(({ buyerKey }) => String(buyerKey)))
+        .toStrictEqual([BOB, BOB, BOB]);
+    });
+
+    it('empties a reference whose getter does not accept null', async () => {
+      expect.assertions(2);
+      const Tag = define('RcLabel', { buyer: { ...ref, get: (key) => key.toString() } }, [reference('buyer')]);
+      const tag = new Tag({ buyer: BOB });
+
+      const served = await serveOne(Tag, tag);
+
+      expect(served.buyer).toBeNull();
+      expect(tag.buyer).toBe(BOB);
+    });
+
+    it('empties what a related record holds when a getter returns it converted', async () => {
+      expect.assertions(2);
+      const Bill = define('RcBill', {
+        buyer: { ...ref, get: (buyer) => buyer?.toObject?.() ?? buyer },
+      }, [reference('buyer')]);
+      const bill = new Bill({ buyer: await Client.findById(ALICE) });
+
+      const served = await serveOne(Bill, bill);
+
+      expect([served.buyer.name, served.buyer.sponsor]).toStrictEqual(['Alice', null]);
+      expect(String(bill.buyer.sponsor)).toBe(BOB);
+    });
+
+    it('checks a key that is an object itself', async () => {
+      expect.assertions(3);
+      const Site = define('RcSite', { _id: mongoose.Schema.Types.Mixed, country: String }, [{ field: 'country', type: 'String' }]);
+      const Visit = define('RcVisit', { site: { type: mongoose.Schema.Types.Mixed, ref: 'RcSite' } }, [reference('site', 'RcSite')]);
+      Interface.scopeManager.scopeAppliesToRelatedRecords.mockResolvedValue(true);
+      Interface.scopeManager.getScopeForUser.mockResolvedValue({ field: 'country', operator: 'equal', value: 'FR' });
+      await Site.deleteMany({});
+      await Site.create([
+        { _id: { tenant: 1, code: 2 }, country: 'FR' }, { _id: { tenant: 1, code: 3 }, country: 'US' },
+      ]);
+      const visits = [2, 3].map((code) => new Visit({ site: { tenant: 1, code } }));
+
+      const served = await redactCopies(Visit, visits, user, { timezone });
+
+      expect(served[0] === visits[0]).toBe(true);
+      expect(served[1].site).toBeNull();
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it('empties a reference held under its whole path', async () => {
+      expect.assertions(1);
+      const record = { _id: HIDDEN, 'details.payer': new ObjectId(BOB) };
+
+      expect(await serveOne(Order, record)).toStrictEqual({ _id: HIDDEN, 'details.payer': null });
+    });
+
+    it('empties in place a reference whose setter does not accept null', async () => {
+      expect.assertions(1);
+      const Stamp = define('RcStamp', {
+        buyer: { ...ref, set: (value) => value.toString() },
+      }, [reference('buyer')]);
+      const stamp = new Stamp({ buyer: BOB });
+
+      await redactRelatedRecords(Stamp, [stamp], user, timezone);
+
+      expect(stamp.buyer).toBeNull();
     });
   });
 

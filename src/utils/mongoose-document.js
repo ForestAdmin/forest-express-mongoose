@@ -27,13 +27,63 @@ function setOwn(object, name, value) {
   });
 }
 
+// The names leading to a path, which a flattened record may hold as a single one.
+const namesOf = (record, path) => (
+  Object.hasOwnProperty.call(valuesOf(record), path) ? [path] : path.split('.')
+);
+
+/** The value a record holds at a path, as stored: the getters of a schema are not run. */
+export const valueAt = (record, path) => namesOf(record, path)
+  .reduce((value, name) => (_.isObject(value) ? valuesOf(value)[name] : undefined), record);
+
+/** Stores a value in the record given, at a path it holds, without running setters. */
+export function storeAt(record, path, value) {
+  const names = namesOf(record, path);
+  const holder = names.slice(0, -1).reduce((held, name) => valuesOf(held)[name], record);
+  valuesOf(holder)[_.last(names)] = value;
+}
+
+/**
+ * What the copy of a document holds where the document holds `held`: its subdocuments read their
+ * parent, which must be the copy, wherever they sit: in a nested object, an array or a map.
+ */
+function heldByCopy(held, path, document, copy) {
+  if (!_.isObject(held)) return held;
+
+  if (held.$__) {
+    const links = Reflect.ownKeys(held).filter((key) => held[key] === document);
+    if (!links.length) return held;
+    // The two call each other: a subdocument holds subdocuments of its own.
+    // eslint-disable-next-line no-use-before-define
+    const subdocument = copyObject(held);
+    links.forEach((key) => setOwn(subdocument, key, copy));
+    return subdocument;
+  }
+
+  const heldInside = (value) => heldByCopy(value, path, document, copy);
+  const type = document.schema.path(path);
+  if (held.isMongooseDocumentArray) {
+    // Given subdocuments that already have the right parent, the schema keeps them.
+    return type.cast(Array.from(held, heldInside), copy, true);
+  }
+  if (held instanceof Map && held.$__schemaType) {
+    const map = new held.constructor({}, path, copy, held.$__schemaType);
+    // Not the map's own `set`, which would cast the value and mark the copy as modified.
+    Map.prototype.forEach.call(held, (value, key) => {
+      Map.prototype.set.call(map, key, heldInside(value));
+    });
+    return map;
+  }
+  if (document.schema.pathType(path) !== 'nested') return held;
+  return _.mapValues(held, (value, name) => (
+    heldByCopy(value, `${path}.${name}`, document, copy)));
+}
+
 /** A copy of one object, with its getters and methods, sharing the values it holds. */
-export function copyObject(value, parent = undefined) {
+export function copyObject(value) {
   const copy = Object.create(Object.getPrototypeOf(value), writableProperties(value));
   if (valuesOf(value) === value) return copy;
-  if (parent) copy.$__parent = parent;
 
-  copy._doc = { ...value._doc };
   // Mongoose tracks changes in `$__`, and caches there the nested objects bound to their document.
   copy.$__ = Object.create(Object.getPrototypeOf(value.$__), writableProperties(value.$__));
   copy.$__.activePaths = _.cloneDeep(value.$__.activePaths);
@@ -41,18 +91,18 @@ export function copyObject(value, parent = undefined) {
   copy.$__.getters = {};
   copy.$__.ownerDocument = undefined;
 
-  // A subdocument reads its parent, which must be the copy. Not `_.forEach`, which reads a
-  // document holding a `length` as an array.
-  Object.keys(copy._doc).forEach((name) => {
-    const held = copy._doc[name];
-    if (held?.$__ && held.$__parent === value) copy._doc[name] = copyObject(held, copy);
-  });
+  // Not lodash, which reads a document holding a `length` as an array.
+  copy._doc = Object.fromEntries(Object.entries(value._doc)
+    .map(([name, held]) => [name, heldByCopy(held, name, value, copy)]));
   return copy;
 }
 
-/** Writes a value on a copy, at a path whose objects are copied too, without running setters. */
+/**
+ * Writes a value on a copy, at a path whose objects are copied too, running neither the setters
+ * nor the getters of its schema. Set as the holder's own, it also stands before a getter.
+ */
 export function writeOnCopy(copy, path, value) {
-  const names = path.split('.');
+  const names = namesOf(copy, path);
   let holder = copy;
   names.forEach((name, index) => {
     // A populated reference is also remembered by its key.
@@ -62,11 +112,9 @@ export function writeOnCopy(copy, path, value) {
     const values = valuesOf(holder);
     if (index === names.length - 1) {
       setOwn(values, name, value);
-      // A value read through a getter of its own is hidden behind an empty one on the copy.
-      if (value === null && !_.isNil(holder[name])) setOwn(holder, name, null);
+      setOwn(holder, name, value);
     } else {
-      const held = values[name];
-      setOwn(values, name, copyObject(held, held.$__parent && holder));
+      setOwn(values, name, copyObject(values[name]));
       holder = values[name];
     }
   });

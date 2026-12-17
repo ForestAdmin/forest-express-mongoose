@@ -4,7 +4,9 @@ import utils from '../utils/schema';
 import Flattener from './flattener';
 import FiltersParser from './filters-parser';
 import { isObjectId } from '../utils/object-id';
-import { copyObject, writeOnCopy } from '../utils/mongoose-document';
+import {
+  copyObject, storeAt, valueAt, writeOnCopy,
+} from '../utils/mongoose-document';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
 
@@ -97,6 +99,18 @@ function emptyPath(record, path) {
   // An immutable reference keeps its loaded value on a saved document unless told otherwise.
   if (typeof record.set === 'function') record.set(path, null, { overwriteImmutable: true });
   else _.set(record, path, null);
+  // Mongoose records the error of a setter that does not accept null, and keeps the value.
+  if (!_.isNil(valueAt(record, path))) storeAt(record, path, null);
+}
+
+// A key that is an object itself reads the same as another one only when written out.
+const textOf = (key) => (_.isPlainObject(key) ? JSON.stringify(key) : String(key));
+
+// Whether the keys of a model may be objects, so that an object with no key may be one itself.
+function hasObjectKeys(model, referencedKey) {
+  const schema = model?.schema;
+  return schema?.pathType(referencedKey) === 'nested'
+    || ['Mixed', 'Embedded'].includes(schema?.path(referencedKey)?.instance);
 }
 
 // The references a record holds whose keys follow their related collection's scope.
@@ -126,31 +140,37 @@ async function redactLoadedRecords(
     const path = Flattener.unflattenFieldName(field.field);
     const referencedKey = utils.getReferenceField(field.reference);
 
-    const keyAt = (record) => keyOf(_.get(record, path), referencedKey);
-    const loaded = unseen
-      .filter((record) => !_.isNil(keyAt(record)) || isRelatedRecord(_.get(record, path)));
+    const relatedModel = utils.getReferenceModel(opts, field.reference);
+    const objectKeys = hasObjectKeys(relatedModel, referencedKey);
+    const keyAt = (record) => {
+      const value = valueAt(record, path);
+      const key = keyOf(value, referencedKey);
+      return _.isNil(key) && objectKeys && _.isPlainObject(value) ? value : key;
+    };
+    const isWithoutKey = (record) => _.isNil(keyAt(record))
+      && isRelatedRecord(valueAt(record, path));
+    const loaded = unseen.filter((record) => !_.isNil(keyAt(record)) || isWithoutKey(record));
     if (!loaded.length) return;
 
-    const keys = _.uniqBy(loaded.map(keyAt).filter((key) => !_.isNil(key)), String);
+    const keys = _.uniqBy(loaded.map(keyAt).filter((key) => !_.isNil(key)), textOf);
     const visibleKeys = await visibleRelatedKeys(field, user, timezone, opts, keys);
     if (visibleKeys) {
-      const visible = new Set(visibleKeys.map(String));
-      if (loaded.some((record) => _.isNil(keyAt(record)))) {
+      const visible = new Set(visibleKeys.map(textOf));
+      if (loaded.some(isWithoutKey)) {
         Interface.logger.warn(warningFor(
           utils.getReferenceCollectionName(field.reference),
           new Error(`loaded without their ${referencedKey}`),
         ));
       }
       loaded
-        .filter((record) => !visible.has(String(keyAt(record))))
+        .filter((record) => !visible.has(textOf(keyAt(record))))
         .forEach((record) => hide(record, path));
     }
 
     if (!depth) return;
     // A related record served is a record too: the keys it holds follow their own collection's
     // scope.
-    const joined = loaded.map((record) => _.get(record, path)).filter(isRelatedRecord);
-    const relatedModel = utils.getReferenceModel(opts, field.reference);
+    const joined = loaded.map((record) => valueAt(record, path)).filter(isRelatedRecord);
     if (!joined.length || !relatedModel) return;
     await redactLoadedRecords(
       relatedModel, joined, user, timezone, { depth: depth - 1, hide, seen },
@@ -213,7 +233,7 @@ function relatedRecordsOf(model, record, hidden) {
   return heldReferences(schema)
     .map((field) => {
       const path = Flattener.unflattenFieldName(field.field);
-      return [path, _.get(record, path), utils.getReferenceModel(opts, field.reference)];
+      return [path, valueAt(record, path), utils.getReferenceModel(opts, field.reference)];
     })
     .filter(([path, related, relatedModel]) => relatedModel && isRelatedRecord(related)
       && !hidden.get(record)?.has(path));
@@ -234,10 +254,11 @@ function copyWithoutHidden(model, record, hidden, copies = new Map()) {
   const copy = copyObject(record);
   copies.set(record, copy);
 
-  // A smart field value an earlier serialization wrote may come from a record hidden here.
+  // A smart field value an earlier serialization wrote may come from a record hidden here. One
+  // custom code set itself is dropped with it, as nothing tells them apart.
   const schema = Interface.Schemas.schemas[utils.getModelName(model)];
   (schema?.fields || [])
-    .filter((field) => field.isVirtual && field.get
+    .filter((field) => field.isVirtual && (field.get || field.value)
       && Object.hasOwnProperty.call(copy, field.field))
     .forEach((field) => { delete copy[field.field]; });
 
