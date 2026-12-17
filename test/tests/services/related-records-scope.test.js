@@ -961,6 +961,25 @@ describe('service > related records scope', () => {
       ]);
     });
 
+    it('leaves out the rows whose related record is outside a scope of several conditions', async () => {
+      expect.assertions(1);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => (
+        collectionName === 'RrsCustomer'
+          ? {
+            aggregator: 'and',
+            conditions: [
+              CUSTOMER_SCOPE,
+              { field: 'name', operator: 'not_equal', value: 'Alice' },
+            ],
+          }
+          : null));
+      const params = { timezone, groupByFieldName: 'beneficiary:name' };
+      const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+      expect(result.value).toStrictEqual([{ key: null, value: 1 }]);
+    });
+
     it('keeps in the empty group a row referencing a deleted related record', async () => {
       expect.assertions(1);
 

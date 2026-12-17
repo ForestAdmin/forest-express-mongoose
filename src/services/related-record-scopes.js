@@ -7,9 +7,6 @@ import { isObjectId } from '../utils/object-id';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
 
-const VISIBLE_RELATED_RECORD = '__forestVisibleRelatedRecord';
-const EXISTING_RELATED_RECORD = '__forestExistingRelatedRecord';
-
 /**
  * The keys of the related records the user may see, among `amongKeys` when given; null when
  * nothing restricts them. Lists, filters and charts all read visibility from here, so a related
@@ -32,46 +29,29 @@ export async function visibleRelatedKeys(field, user, timezone, options, amongKe
   }
 }
 
+// The same condition, read on a related record joined at `path` rather than on its own collection.
+function conditionAt(path, condition) {
+  return Object.fromEntries(Object.entries(condition).map(([key, value]) => (key.startsWith('$')
+    ? [key, value.map((nested) => conditionAt(path, nested))]
+    : [`${path}.${key}`, value])));
+}
+
 /**
- * The stages leaving out of an aggregate the rows whose related record the user may not see, the
- * rows with no related record kept, a reference to a deleted record included; null when nothing
- * restricts them. The scope is matched in a lookup rather than through a list of visible keys,
- * which a large collection would overflow. A scope that cannot be checked leaves out every row
- * holding an existing related record.
+ * The condition keeping, once `field` is joined, the rows whose related record the user may see
+ * and the rows with no related record, a reference to a deleted record included; null when nothing
+ * restricts them. A scope that cannot be checked keeps only the rows with no related record.
  */
-export async function visibleRelatedRowsStages(field, user, timezone, options) {
+export async function visibleJoinedRowsCondition(field, user, timezone, options) {
   if (!utils.isToOneReference(field)) return null;
 
   const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
   if (!scope) return null;
 
   const path = Flattener.unflattenFieldName(field.field);
-  const relatedModel = utils.getReferenceModel(options, field.reference);
-  const referencedKey = utils.getReferenceField(field.reference);
-  const lookup = (as, restriction) => ({
-    $lookup: {
-      from: relatedModel.collection.name,
-      let: { relatedKey: `$${path}` },
-      pipeline: [
-        { $match: { $expr: { $eq: [`$${referencedKey}`, '$$relatedKey'] } } },
-        ...restriction,
-        { $limit: 1 },
-        { $project: { _id: 1 } },
-      ],
-      as,
-    },
-  });
-
-  const rowsKept = [{ [path]: null }, { [EXISTING_RELATED_RECORD]: { $size: 0 } }];
-  const stages = [lookup(EXISTING_RELATED_RECORD, [])];
-  const lookups = { [EXISTING_RELATED_RECORD]: 0 };
-  if (scope !== MATCHES_NOTHING) {
-    stages.push(lookup(VISIBLE_RELATED_RECORD, [{ $match: scope }]));
-    rowsKept.push({ [VISIBLE_RELATED_RECORD]: { $ne: [] } });
-    lookups[VISIBLE_RELATED_RECORD] = 0;
-  }
-
-  return [...stages, { $match: { $or: rowsKept } }, { $project: lookups }];
+  const noRelatedRecord = { [path]: null };
+  return scope === MATCHES_NOTHING
+    ? noRelatedRecord
+    : { $or: [noRelatedRecord, conditionAt(path, scope)] };
 }
 
 // A populated relation holds the related document, an unpopulated one its key.
