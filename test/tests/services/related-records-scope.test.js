@@ -1114,6 +1114,18 @@ describe('service > related records scope', () => {
         ]);
     });
 
+    it('empties a key the related record holds to a record outside its scope when grouping by it', async () => {
+      expect.assertions(1);
+
+      await whileAliceReferredBy(OUT_OF_SCOPE_ID, async () => {
+        const params = { timezone, groupByFieldName: 'beneficiary' };
+        const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+        expect(result.value.filter(({ key }) => key).map(({ key }) => key.referredBy))
+          .toStrictEqual([null]);
+      });
+    });
+
     it('keeps in the empty group a row referencing a deleted related record', async () => {
       expect.assertions(1);
 

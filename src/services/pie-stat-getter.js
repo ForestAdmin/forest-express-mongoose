@@ -4,7 +4,9 @@ import moment from 'moment';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
-import { visibleJoinedRowsStages, visibleRelatedKeys } from './related-record-scopes';
+import {
+  redactKeysHeldBy, visibleJoinedRowsStages, visibleRelatedKeys,
+} from './related-record-scopes';
 
 class PieStatGetter {
   constructor(model, params, opts, user) {
@@ -90,10 +92,19 @@ class PieStatGetter {
         .exec(),
     };
 
+    const subFieldName = params.groupByFieldName.split(':')[1];
     const heldReference = populateGroupByField
-      && PieStatGetter._referenceHeldBy(populateGroupByField, params.groupByFieldName.split(':')[1]);
+      && PieStatGetter._referenceHeldBy(populateGroupByField, subFieldName);
     if (heldReference) {
       records.value = await this._emptyHiddenKeys(heldReference, params.timezone, records.value);
+    }
+    // Grouped by the reference itself, each slice is keyed by the related record served whole.
+    if (populateGroupByField && !subFieldName) {
+      const relatedRecords = records.value.map((slice) => slice.key).filter(_.isPlainObject);
+      await redactKeysHeldBy(
+        utils.getReferenceModel(this._opts, populateGroupByField.reference),
+        relatedRecords, this._user, params.timezone,
+      );
     }
 
     if (field && field.type === 'Date') {

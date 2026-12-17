@@ -135,6 +135,14 @@ async function redactLoadedRecords(model, records, user, timezone, withJoinedRec
 }
 
 /**
+ * Empties the keys that related records served whole, such as a chart's slice keys, hold to
+ * records their own collection's scope hides, as a list serves them.
+ */
+export async function redactKeysHeldBy(model, records, user, timezone) {
+  await redactLoadedRecords(model, records, user, timezone, false);
+}
+
+/**
  * Empties a to-one related record that its own collection's scope hides, when the server flags
  * that scope as applying to related records, and likewise the keys a served related record holds.
  * The row is kept: a scope on customers restricts which customers are seen, never which
