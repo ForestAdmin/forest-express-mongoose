@@ -8,6 +8,9 @@ import _ from 'lodash';
 /** What a record holds: a mongoose document keeps its values apart. */
 export const valuesOf = (record) => (record.$__ && record._doc ? record._doc : record);
 
+// A document holding a field named `schema` reads that field there.
+export const schemaOf = (document) => document.$__schema ?? document.schema;
+
 // A record given frozen must not give a frozen copy.
 function writableProperties(value) {
   return _.mapValues(Object.getOwnPropertyDescriptors(value), (descriptor) => (
@@ -59,26 +62,32 @@ function linkToArray(array, copy) {
 
 /**
  * What the copy of a document holds where the document holds `held`: its subdocuments read their
- * parent, which must be the copy, wherever they sit: in a nested object, an array or a map.
+ * parent, which must be the copy, wherever they sit: in a nested object, an array or a map. So do
+ * the related records populated on it.
  */
-function heldByCopy(held, path, document, copy, type = document.schema.path(path)) {
+function heldByCopy(held, path, document, copy, copies, type = schemaOf(document).path(path)) {
   if (!_.isObject(held)) return held;
 
   if (held.$__) {
     const links = linksTo(held, document);
-    if (!links.length) return held;
+    // The parent of a record populated on several others is the last of them.
+    const isPopulated = Boolean(held.$__.parent);
+    if (!links.length && !isPopulated) return held;
+    // Two records may each be populated on the other one.
+    if (copies.has(held)) return copies.get(held);
     // The two call each other: a subdocument holds subdocuments of its own.
     // eslint-disable-next-line no-use-before-define
-    const subdocument = copyObject(held);
-    links.forEach((key) => setOwn(subdocument, key, copy));
-    return subdocument;
+    const heldCopy = copyObject(held, copies);
+    links.forEach((key) => setOwn(heldCopy, key, copy));
+    if (isPopulated) setOwn(heldCopy.$__, 'parent', copy);
+    return heldCopy;
   }
 
   if (isArrayOfSubdocuments(held)) {
     // An array at a path the schema does not declare has no type to build another one with.
     if (!type?.cast) return held;
     const copied = (value) => (Array.isArray(value)
-      ? Array.from(value, copied) : heldByCopy(value, path, document, copy, type));
+      ? Array.from(value, copied) : heldByCopy(value, path, document, copy, copies, type));
     // Given subdocuments that already have the right parent, the schema keeps them.
     const array = type.cast(copied(held), copy, true, undefined, { path: held.$path?.() ?? path });
     linkToArray(array, copy);
@@ -88,19 +97,22 @@ function heldByCopy(held, path, document, copy, type = document.schema.path(path
     const map = new held.constructor({}, path, copy, held.$__schemaType);
     // Not the map's own `set`, which would cast the value and mark the copy as modified.
     Map.prototype.forEach.call(held, (value, key) => {
-      const copied = heldByCopy(value, `${path}.${key}`, document, copy, held.$__schemaType);
+      const copied = heldByCopy(
+        value, `${path}.${key}`, document, copy, copies, held.$__schemaType,
+      );
       Map.prototype.set.call(map, key, copied);
     });
     return map;
   }
-  if (document.schema.pathType(path) !== 'nested') return held;
+  if (schemaOf(document).pathType(path) !== 'nested') return held;
   return _.mapValues(held, (value, name) => (
-    heldByCopy(value, `${path}.${name}`, document, copy)));
+    heldByCopy(value, `${path}.${name}`, document, copy, copies)));
 }
 
 /** A copy of one object, with its getters and methods, sharing the values it holds. */
-export function copyObject(value) {
+export function copyObject(value, copies = new Map()) {
   const copy = Object.create(Object.getPrototypeOf(value), writableProperties(value));
+  copies.set(value, copy);
   if (valuesOf(value) === value) return copy;
 
   // Mongoose tracks changes in `$__`, and caches there the nested objects bound to their document.
@@ -112,7 +124,7 @@ export function copyObject(value) {
 
   // Not lodash, which reads a document holding a `length` as an array.
   copy._doc = Object.fromEntries(Object.entries(value._doc)
-    .map(([name, held]) => [name, heldByCopy(held, name, value, copy)]));
+    .map(([name, held]) => [name, heldByCopy(held, name, value, copy, copies)]));
   return copy;
 }
 

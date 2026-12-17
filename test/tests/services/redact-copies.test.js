@@ -363,6 +363,62 @@ describe('service > redact copies', () => {
       expect(warnSpy).not.toHaveBeenCalled();
     });
 
+    it('gives the copy as parent to the related records populated on it', async () => {
+      expect.assertions(4);
+      const guest = new mongoose.Schema({ name: String });
+      guest.virtual('payerKey').get(function payerKey() { return this.$parent()?.payer; });
+      const Guest = define('RcGuest', guest, []);
+      const Booking = define('RcBooking', {
+        guest: { type: 'ObjectId', ref: 'RcGuest' }, payer: ref,
+      }, [reference('guest', 'RcGuest'), reference('payer')]);
+      const { _id } = await Guest.create({ name: 'Gil' });
+      await Booking.deleteMany({});
+      await Booking.create([{ guest: _id, payer: BOB }, { guest: _id, payer: BOB }]);
+      // Both rows hold the same document, whose parent is the last one.
+      const read = await Booking.find().populate('guest');
+
+      const served = await redactCopies(Booking, read, user, { timezone });
+
+      expect(served.map(({ payer, guest: { name } }) => [payer, name])).toStrictEqual([[null, 'Gil'], [null, 'Gil']]);
+      expect(served.map(({ guest: { payerKey } }) => payerKey ?? null)).toStrictEqual([null, null]);
+      expect(read.map(({ guest: { payerKey } }) => String(payerKey))).toStrictEqual([BOB, BOB]);
+      expect(served.map((record) => record.modifiedPaths())).toStrictEqual([[], []]);
+    });
+
+    it('serves related records each populated on the other one', async () => {
+      expect.assertions(3);
+      const Twin = define('RcTwin', {
+        twin: { type: 'ObjectId', ref: 'RcTwin' }, payer: ref,
+      }, [reference('twin', 'RcTwin'), reference('payer')]);
+      const [first, second] = [new Twin({ payer: BOB }), new Twin({})];
+      first.twin = second;
+      second.twin = first;
+
+      const served = await serveOne(Twin, first);
+
+      expect(served.payer).toBeNull();
+      expect(served.twin.twin.payer).toBeNull();
+      expect(String(first.twin.twin.payer)).toBe(BOB);
+    });
+
+    it('serves records and keys with a field named schema', async () => {
+      expect.assertions(2);
+      const Table = define('RcTable', { _id: mongoose.Schema.Types.Mixed }, []);
+      const Query = define('RcQuery', {
+        schema: String,
+        stops: [new mongoose.Schema({ schema: String })],
+        table: { type: new mongoose.Schema({ schema: String, name: String }, { _id: false }), ref: 'RcTable' },
+        buyer: ref,
+      }, [reference('table', Table.modelName), reference('buyer')]);
+
+      const served = await serveOne(Query, new Query({
+        schema: 'public', stops: [{ schema: 'a' }], table: { schema: 'public', name: 't' }, buyer: BOB,
+      }));
+
+      expect([served.buyer, served.table.name]).toStrictEqual([null, 't']);
+      expect([served.get('schema'), served.stops[0].get('schema')]).toStrictEqual(['public', 'a']);
+    });
+
     it('leaves alone the subdocuments of another document held in a mixed path', async () => {
       expect.assertions(2);
       const Cart = define('RcCart', { stops: [new mongoose.Schema({ city: String })] }, []);

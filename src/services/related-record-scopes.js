@@ -6,7 +6,7 @@ import Flattener from './flattener';
 import FiltersParser from './filters-parser';
 import { isObjectId } from '../utils/object-id';
 import {
-  copyObject, storeAt, valueAt, valuesOf, writeOnCopy,
+  copyObject, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
@@ -112,7 +112,7 @@ function hasObjectKeys(model, referencedKey) {
 // `_id`, rather than mongoose adding it, is a related record embedded whole.
 function isKeySubdocument(value, objectKeys) {
   if (!objectKeys || !value.$isSingleNested) return false;
-  const { schema } = value;
+  const schema = schemaOf(value);
   return !['nested', 'real'].includes(schema.pathType('_id'))
     || Boolean(schema.path('_id')?.options.auto);
 }
