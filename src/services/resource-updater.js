@@ -45,13 +45,9 @@ class ResourceUpdater {
     try {
       updatedRecord = await query.lean().exec();
     } catch (error) {
-      if (error.name === 'ValidationError') throw error;
-      if (error.message.indexOf('Cast to') > -1 && error.message.indexOf('failed for value') > -1) {
-        Interface.logger.warn(`Cannot update the ${modelName} #${recordId} because of a "type" key usage (which is a reserved keyword in Mongoose).`);
-      } else {
-        Interface.logger.error(`Cannot update the ${modelName} #${recordId} because of an unexpected issue: ${error}`);
-      }
-
+      // A value its field refuses is the caller's error, answered without an agent log.
+      if (['ValidationError', 'CastError'].includes(error.name)) throw error;
+      Interface.logger.error(`Cannot update the ${modelName} #${recordId} because of an unexpected issue: ${error}`);
       throw error;
     }
 

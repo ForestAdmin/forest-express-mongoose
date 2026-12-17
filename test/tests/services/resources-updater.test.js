@@ -80,6 +80,22 @@ describe('service > resources-updater', () => {
     await expect(updater.perform()).rejects.toThrow(CastError);
   });
 
+  it('should not log a value its field cannot take', async () => {
+    expect.assertions(3);
+
+    const warnSpy = jest.spyOn(Interface.logger, 'warn').mockImplementation(() => {});
+    const errorSpy = jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
+    const island = { _id: '56cb91bdc3464f14678934ca', population: 'foo' };
+    const updater = new ResourcesUpdater(IslandModel, params, island, user);
+
+    await expect(updater.perform()).rejects.toThrow(CastError);
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
+  });
+
   it('should resolve with updated object', async () => {
     expect.assertions(1);
 
