@@ -4,7 +4,7 @@ import moment from 'moment';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
-import { visibleJoinedRowsCondition } from './related-record-scopes';
+import { visibleJoinedRowsStages, visibleRelatedKeys } from './related-record-scopes';
 
 class PieStatGetter {
   constructor(model, params, opts, user) {
@@ -23,8 +23,34 @@ class PieStatGetter {
 
   // A row whose related record the scope hides is left out, rather than grouped by a hidden value.
   async _leaveOutHiddenRelatedRecords(field, timezone, jsonQuery) {
-    const visible = await visibleJoinedRowsCondition(field, this._user, timezone, this._opts);
-    if (visible) jsonQuery.push({ $match: visible });
+    const stages = await visibleJoinedRowsStages(field, this._user, timezone, this._opts);
+    if (stages) jsonQuery.push(...stages);
+  }
+
+  // The reference a related record holds, when the chart groups by it.
+  static _referenceHeldBy(field, subFieldName) {
+    const schema = Schemas.schemas[utils.getReferenceCollectionName(field.reference)];
+    const subField = _.find(schema?.fields, { field: subFieldName });
+    return utils.isToOneReference(subField) ? subField : null;
+  }
+
+  // Groups the slices labelled with the key of a record the user may not see with the empty one.
+  async _emptyHiddenKeys(subField, timezone, slices) {
+    const labels = slices.map((slice) => slice.key).filter((key) => key !== null);
+    const visibleKeys = await visibleRelatedKeys(
+      subField, this._user, timezone, this._opts, labels,
+    );
+    if (!visibleKeys) return slices;
+
+    const visible = new Set(visibleKeys.map(String));
+    const kept = slices.filter((slice) => slice.key === null || visible.has(String(slice.key)));
+    const hiddenValue = _.sumBy(_.difference(slices, kept), 'value');
+    if (!hiddenValue) return slices;
+
+    const empty = _.find(kept, { key: null });
+    if (empty) empty.value += hiddenValue;
+    else kept.push({ key: null, value: hiddenValue });
+    return _.orderBy(kept, 'value', 'desc');
   }
 
   async perform() {
@@ -62,6 +88,12 @@ class PieStatGetter {
         .sort({ value: -1 })
         .exec(),
     };
+
+    const heldReference = populateGroupByField
+      && PieStatGetter._referenceHeldBy(populateGroupByField, params.groupByFieldName.split(':')[1]);
+    if (heldReference) {
+      records.value = await this._emptyHiddenKeys(heldReference, params.timezone, records.value);
+    }
 
     if (field && field.type === 'Date') {
       _.each(records.value, (record) => {

@@ -46,12 +46,14 @@ function conditionAt(path, condition) {
   return entries.includes(null) ? null : Object.fromEntries(entries);
 }
 
+const VISIBLE_RELATED_RECORD = '__forestVisibleRelatedRecord';
+
 /**
- * The condition keeping, once `field` is joined, the rows whose related record the user may see
- * and the rows with no related record, a reference to a deleted record included; null when nothing
+ * The stages keeping, once `field` is joined, the rows whose related record the user may see and
+ * the rows with no related record, a reference to a deleted record included; null when nothing
  * restricts them. A scope that cannot be checked keeps only the rows with no related record.
  */
-export async function visibleJoinedRowsCondition(field, user, timezone, options) {
+export async function visibleJoinedRowsStages(field, user, timezone, options) {
   if (!utils.isToOneReference(field)) return null;
 
   const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
@@ -59,14 +61,30 @@ export async function visibleJoinedRowsCondition(field, user, timezone, options)
 
   const path = Flattener.unflattenFieldName(field.field);
   const noRelatedRecord = { [path]: null };
-  if (scope === MATCHES_NOTHING) return noRelatedRecord;
+  if (scope === MATCHES_NOTHING) return [{ $match: noRelatedRecord }];
 
   const joinedScope = conditionAt(path, scope);
-  if (joinedScope) return { $or: [noRelatedRecord, joinedScope] };
+  if (joinedScope) return [{ $match: { $or: [noRelatedRecord, joinedScope] } }];
 
-  const keys = await visibleRelatedKeys(field, user, timezone, options);
+  const relatedModel = utils.getReferenceModel(options, field.reference);
   const referencedKey = utils.getReferenceField(field.reference);
-  return { $or: [noRelatedRecord, { [`${path}.${referencedKey}`]: { $in: keys } }] };
+  return [
+    {
+      $lookup: {
+        from: relatedModel.collection.name,
+        let: { relatedKey: `$${path}.${referencedKey}` },
+        pipeline: [
+          { $match: { $expr: { $eq: [`$${referencedKey}`, '$$relatedKey'] } } },
+          { $match: scope },
+          { $limit: 1 },
+          { $project: { _id: 1 } },
+        ],
+        as: VISIBLE_RELATED_RECORD,
+      },
+    },
+    { $match: { $or: [noRelatedRecord, { [VISIBLE_RELATED_RECORD]: { $ne: [] } }] } },
+    { $project: { [VISIBLE_RELATED_RECORD]: 0 } },
+  ];
 }
 
 // A populated relation holds the related document, an unpopulated one its key.
