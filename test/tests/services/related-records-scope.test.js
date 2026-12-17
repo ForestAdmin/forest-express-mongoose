@@ -669,6 +669,24 @@ describe('service > related records scope', () => {
       expect(await filtered('equal', IN_SCOPE_ID)).toStrictEqual([IN_SCOPE_TX]);
     });
 
+    it('matches nothing on a value that is not a key, as with the related scope off', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('equal', 'abc')).toStrictEqual([]);
+    });
+
+    it('matches nothing on a text operator, as with the related scope off', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('contains', 'abc')).toStrictEqual([]);
+    });
+
+    it('matches on a negated text operator every row but one pointing to a hidden record', async () => {
+      expect.assertions(1);
+
+      expect(await filtered('not_contains', 'abc')).toStrictEqual([IN_SCOPE_TX, NO_BENEFICIARY_TX]);
+    });
+
     it('matches on a negated operator the rows with no related record but not a hidden one', async () => {
       expect.assertions(1);
 

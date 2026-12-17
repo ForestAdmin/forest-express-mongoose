@@ -315,9 +315,9 @@ function FiltersParser(model, timezone, options, user) {
     try {
       // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
       query = relatedModel.find().cast(relatedModel, uncastQuery);
-    } catch (error) {
-      if (error.name !== 'CastError') throw error;
-      // A value no key can take is left as written, so the aggregate matches no key.
+    } catch {
+      // A value no key can take is left as written, and the aggregate compares it as the
+      // filter does with the related scope off.
       query = uncastQuery;
     }
 
