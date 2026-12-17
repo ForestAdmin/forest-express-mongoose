@@ -188,3 +188,80 @@ export default async function redactRelatedRecords(model, records, user, timezon
   await redactLoadedRecords(model, records, user, timezone, true);
   return records;
 }
+
+// What a record holds: a mongoose document keeps its values apart.
+const valuesOf = (record) => (record.$__ && record._doc ? record._doc : record);
+const isRelatedRecord = (value) => Boolean(value) && typeof value === 'object' && !isObjectId(value);
+
+/** The to-one references of a model, with the path of each and the model it points to. */
+function referencesOf(model) {
+  const fields = Interface.Schemas.schemas[utils.getModelName(model)]?.fields ?? [];
+  const opts = { connections: model.base.connections };
+  return fields.filter(utils.isToOneReference).map((field) => ({
+    path: Flattener.unflattenFieldName(field.field).split('.'),
+    relatedModel: utils.getReferenceModel(opts, field.reference),
+  }));
+}
+
+/** A copy of one object, with its getters and methods, sharing the values it holds. */
+function shallowCopy(value) {
+  const copy = Object.create(
+    Object.getPrototypeOf(value), Object.getOwnPropertyDescriptors(value),
+  );
+  if (valuesOf(value) === value) return copy;
+
+  // Mongoose tracks changes in `$__`, and caches there the nested objects bound to their document.
+  copy._doc = _.clone(value._doc);
+  copy.$__ = _.clone(value.$__);
+  copy.$__.activePaths = _.cloneDeep(value.$__.activePaths);
+  copy.$__.populated = _.clone(value.$__.populated);
+  copy.$__.getters = {};
+  return copy;
+}
+
+/** A copy of a record in which each object leading to a reference is copied too. */
+function copyOf(model, record, withJoinedRecords = true) {
+  if (!record) return record;
+
+  const copy = shallowCopy(record);
+  referencesOf(model).forEach(({ path, relatedModel }) => {
+    let holder = valuesOf(copy);
+    path.slice(0, -1).forEach((name) => {
+      if (!isRelatedRecord(holder?.[name])) { holder = null; return; }
+      holder[name] = shallowCopy(holder[name]);
+      holder = valuesOf(holder[name]);
+    });
+
+    const name = _.last(path);
+    if (withJoinedRecords && relatedModel && isRelatedRecord(holder?.[name])) {
+      holder[name] = copyOf(relatedModel, holder[name], false);
+    }
+  });
+  return copy;
+}
+
+const valueAt = (record, path) => path
+  .reduce((value, name) => (value ? valuesOf(value)[name] : undefined), record);
+
+/** Whether nothing was emptied on a copy, on the record or on the related records it holds. */
+function isUnchanged(model, record, copy) {
+  return referencesOf(model).every(({ path, relatedModel }) => {
+    const value = valueAt(record, path);
+    const copied = valueAt(copy, path);
+    if (copied === value) return true;
+    return Boolean(copied && relatedModel) && isUnchanged(relatedModel, value, copied);
+  });
+}
+
+/**
+ * The records to serve for records read as stored: a copy where the scope of a related collection
+ * hides something, the record given otherwise. The records given are never modified.
+ */
+export async function redactCopies(model, records, user, { timezone } = {}) {
+  const copies = records.map((record) => copyOf(model, record));
+  await redactRelatedRecords(model, copies, user, timezone);
+
+  return records.map((record, index) => (
+    !record || isUnchanged(model, record, copies[index]) ? record : copies[index]
+  ));
+}
