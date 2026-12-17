@@ -334,6 +334,18 @@ describe('service > redact copies', () => {
       expect(String(route.grid[0][0].buyerKey)).toBe(BOB);
     });
 
+    it('leaves alone the subdocuments of another document held in a mixed path', async () => {
+      expect.assertions(2);
+      const Cart = define('RcCart', { stops: [new mongoose.Schema({ city: String })] }, []);
+      const Sale = define('RcSale', { buyer: ref, snapshot: mongoose.Schema.Types.Mixed }, [reference('buyer')]);
+      const cart = new Cart({ stops: [{ city: 'Lyon' }] });
+
+      const served = await serveOne(Sale, new Sale({ buyer: BOB, snapshot: cart.stops }));
+
+      expect(served.snapshot[0].city).toBe('Lyon');
+      expect(cart.stops[0].parentArray() === cart.stops).toBe(true);
+    });
+
     it('serves a document holding subdocuments its schema does not declare', async () => {
       expect.assertions(2);
       const Loose = define('RcLoose', new mongoose.Schema({
@@ -398,12 +410,20 @@ describe('service > redact copies', () => {
 
     it.each([
       ['nested', () => ({ tenant: Number, code: Number })],
-      ['embedded', () => new mongoose.Schema({ tenant: Number, code: Number }, { _id: false })],
+      ['embedded', () => {
+        const schema = new mongoose.Schema({ tenant: Number, code: Number }, {
+          _id: false, toObject: { virtuals: true },
+        });
+        schema.virtual('label').get(function label() { return `${this.tenant}-${this.code}`; });
+        return schema;
+      }],
     ])('checks a %s key, loaded alone or with its record', async (kind, keyDefinition) => {
-      expect.assertions(2);
+      expect.assertions(4);
       const name = `RcDepot${kind}`;
       const Depot = define(name, { _id: keyDefinition(), country: String }, [{ field: 'country', type: 'String' }]);
-      const Visit = define(`RcTour${kind}`, { depot: { type: keyDefinition(), ref: name } }, [reference('depot', name)]);
+      const Visit = define(`RcTour${kind}`, {
+        depot: { type: keyDefinition(), ref: name }, buyer: ref,
+      }, [reference('depot', name), reference('buyer')]);
       Interface.scopeManager.scopeAppliesToRelatedRecords.mockResolvedValue(true);
       Interface.scopeManager.getScopeForUser.mockResolvedValue({ field: 'country', operator: 'equal', value: 'FR' });
       await Depot.deleteMany({});
@@ -417,6 +437,12 @@ describe('service > redact copies', () => {
       const alone = await redactCopies(Visit, depots
         .map(({ _id: { tenant, code } }) => ({ depot: { tenant, code } })), user, { timezone });
 
+      const read = await redactCopies(Visit, [2, 3].map((code) => Visit.hydrate({
+        _id: VISIBLE, depot: { tenant: 1, code }, buyer: BOB,
+      })), user, { timezone });
+
+      expect(read.map(({ depot }) => depot?.code ?? null)).toStrictEqual([2, null]);
+      expect(read[0].depot.parent() === read[0]).toBe(true);
       expect(whole.map(({ depot }) => depot?.country ?? null)).toStrictEqual(['FR', null]);
       expect(alone.map(({ depot }) => depot?.code ?? null)).toStrictEqual([2, null]);
     });

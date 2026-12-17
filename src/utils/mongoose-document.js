@@ -46,11 +46,14 @@ export function storeAt(record, path, value) {
 const isArrayOfSubdocuments = (held) => Array.isArray(held)
   && (held.isMongooseDocumentArray || held.some(isArrayOfSubdocuments));
 
-// A subdocument of an array reaches its document through the array too.
-function linkToArray(array) {
+const linksTo = (held, document) => Reflect.ownKeys(held)
+  .filter((key) => held[key] === document);
+
+// A copied subdocument of an array reaches the copy through the array too.
+function linkToArray(array, copy) {
   Array.from(array).forEach((held) => {
-    if (Array.isArray(held)) linkToArray(held);
-    else if (held?.__parentArray) setOwn(held, '__parentArray', array);
+    if (Array.isArray(held)) linkToArray(held, copy);
+    else if (held?.__parentArray && linksTo(held, copy).length) setOwn(held, '__parentArray', array);
   });
 }
 
@@ -62,7 +65,7 @@ function heldByCopy(held, path, document, copy, type = document.schema.path(path
   if (!_.isObject(held)) return held;
 
   if (held.$__) {
-    const links = Reflect.ownKeys(held).filter((key) => held[key] === document);
+    const links = linksTo(held, document);
     if (!links.length) return held;
     // The two call each other: a subdocument holds subdocuments of its own.
     // eslint-disable-next-line no-use-before-define
@@ -78,7 +81,7 @@ function heldByCopy(held, path, document, copy, type = document.schema.path(path
       ? Array.from(value, copied) : heldByCopy(value, path, document, copy, type));
     // Given subdocuments that already have the right parent, the schema keeps them.
     const array = type.cast(copied(held), copy, true, undefined, { path: held.$path?.() ?? path });
-    linkToArray(array);
+    linkToArray(array, copy);
     return array;
   }
   if (held instanceof Map && held.$__schemaType) {

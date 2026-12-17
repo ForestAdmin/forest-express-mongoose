@@ -97,8 +97,9 @@ function emptyPath(record, path) {
   if (!_.isNil(valueAt(record, path))) storeAt(record, path, null);
 }
 
+const WHOLE = { depth: null, maxArrayLength: null, maxStringLength: null };
 // Keys that are objects themselves compare once written out, whatever values they hold.
-const textOf = (key) => (_.isPlainObject(key) ? inspect(key, { depth: null }) : String(key));
+const textOf = (key) => (_.isPlainObject(key) ? inspect(key, WHOLE) : String(key));
 
 // Whether the keys of a model may be objects, so that an object with no key may be one itself.
 function hasObjectKeys(model, referencedKey) {
@@ -107,14 +108,24 @@ function hasObjectKeys(model, referencedKey) {
     || ['Mixed', 'Embedded'].includes(schema?.path(referencedKey)?.instance);
 }
 
+// A key declared with a schema of its own is loaded as a subdocument.
+const isKeySubdocument = (value, objectKeys) => Boolean(objectKeys && value?.$isSingleNested);
+
+// A key as stored: without the virtuals of its schema, nor the `_id` mongoose adds to a
+// subdocument when the key of the related model has none.
+function storedKey(key, model, referencedKey) {
+  if (!key?.$__) return key;
+  const stored = key.toObject({ virtuals: false, transform: false });
+  return model?.schema.path(`${referencedKey}._id`) ? stored : _.omit(stored, '_id');
+}
+
 // A populated relation holds the related document, an unpopulated one its key.
-function keyOf(value, referencedKey, objectKeys) {
+function keyOf(value, model, referencedKey, objectKeys) {
   if (!_.isObject(value) || isObjectId(value)) return value;
+  if (isKeySubdocument(value, objectKeys)) return storedKey(value, model, referencedKey);
   const key = valuesOf(value)[referencedKey];
-  if (!_.isNil(key)) return key.$__ ? key.toObject() : key;
-  if (!objectKeys) return key;
-  if (value.$isSingleNested) return value.toObject();
-  return _.isPlainObject(value) ? value : key;
+  if (_.isNil(key) && objectKeys && _.isPlainObject(value)) return value;
+  return storedKey(key, model, referencedKey);
 }
 
 // The references a record holds whose keys follow their related collection's scope.
@@ -146,7 +157,7 @@ async function redactLoadedRecords(
 
     const relatedModel = utils.getReferenceModel(opts, field.reference);
     const objectKeys = hasObjectKeys(relatedModel, referencedKey);
-    const keyAt = (record) => keyOf(valueAt(record, path), referencedKey, objectKeys);
+    const keyAt = (record) => keyOf(valueAt(record, path), relatedModel, referencedKey, objectKeys);
     const isWithoutKey = (record) => _.isNil(keyAt(record))
       && isRelatedRecord(valueAt(record, path));
     const loaded = unseen.filter((record) => !_.isNil(keyAt(record)) || isWithoutKey(record));
@@ -233,7 +244,10 @@ function relatedRecordsOf(model, record, hidden) {
   return heldReferences(schema)
     .map((field) => {
       const path = Flattener.unflattenFieldName(field.field);
-      return [path, valueAt(record, path), utils.getReferenceModel(opts, field.reference)];
+      const relatedModel = utils.getReferenceModel(opts, field.reference);
+      const objectKeys = hasObjectKeys(relatedModel, utils.getReferenceField(field.reference));
+      const related = valueAt(record, path);
+      return [path, isKeySubdocument(related, objectKeys) ? null : related, relatedModel];
     })
     .filter(([path, related, relatedModel]) => relatedModel && isRelatedRecord(related)
       && !hidden.get(record)?.has(path));
