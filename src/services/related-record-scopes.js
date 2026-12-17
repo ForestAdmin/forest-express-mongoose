@@ -29,11 +29,21 @@ export async function visibleRelatedKeys(field, user, timezone, options, amongKe
   }
 }
 
-// The same condition, read on a related record joined at `path` rather than on its own collection.
+const LOGICAL_OPERATORS = ['$and', '$or', '$nor'];
+
+/**
+ * The same condition, read on a related record joined at `path` rather than on its own collection;
+ * null when it holds an operator that cannot move there, such as the `$expr` a smart field's
+ * `filter` may return.
+ */
 function conditionAt(path, condition) {
-  return Object.fromEntries(Object.entries(condition).map(([key, value]) => (key.startsWith('$')
-    ? [key, value.map((nested) => conditionAt(path, nested))]
-    : [`${path}.${key}`, value])));
+  const entries = Object.entries(condition).map(([key, value]) => {
+    if (!key.startsWith('$')) return [`${path}.${key}`, value];
+    if (!LOGICAL_OPERATORS.includes(key) || !Array.isArray(value)) return null;
+    const nested = value.map((nestedCondition) => conditionAt(path, nestedCondition));
+    return nested.includes(null) ? null : [key, nested];
+  });
+  return entries.includes(null) ? null : Object.fromEntries(entries);
 }
 
 /**
@@ -49,9 +59,14 @@ export async function visibleJoinedRowsCondition(field, user, timezone, options)
 
   const path = Flattener.unflattenFieldName(field.field);
   const noRelatedRecord = { [path]: null };
-  return scope === MATCHES_NOTHING
-    ? noRelatedRecord
-    : { $or: [noRelatedRecord, conditionAt(path, scope)] };
+  if (scope === MATCHES_NOTHING) return noRelatedRecord;
+
+  const joinedScope = conditionAt(path, scope);
+  if (joinedScope) return { $or: [noRelatedRecord, joinedScope] };
+
+  const keys = await visibleRelatedKeys(field, user, timezone, options);
+  const referencedKey = utils.getReferenceField(field.reference);
+  return { $or: [noRelatedRecord, { [`${path}.${referencedKey}`]: { $in: keys } }] };
 }
 
 // A populated relation holds the related document, an unpopulated one its key.

@@ -87,6 +87,14 @@ describe('service > related records scope', () => {
             { field: 'sponsor', type: 'String' },
             { field: 'referredBy', type: 'String', reference: 'RrsCustomer._id' },
             { field: 'meta@@@owner', type: 'String', reference: 'RrsCustomer._id' },
+            {
+              field: 'nameAndCountry',
+              type: 'String',
+              isVirtual: true,
+              filter: ({ condition }) => ({
+                $expr: { $eq: [{ $concat: ['$name', ' ', '$country'] }, condition.value] },
+              }),
+            },
           ],
         },
         RrsAccount: {
@@ -978,6 +986,44 @@ describe('service > related records scope', () => {
       const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
 
       expect(result.value).toStrictEqual([{ key: null, value: 1 }]);
+    });
+
+    it('leaves out the rows whose related record is outside a scope on a smart field', async () => {
+      expect.assertions(1);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => (
+        collectionName === 'RrsCustomer'
+          ? { field: 'nameAndCountry', operator: 'equal', value: 'Alice FR' }
+          : null));
+      const params = { timezone, groupByFieldName: 'beneficiary:name' };
+      const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+      expect(_.sortBy(result.value, 'key')).toStrictEqual([
+        { key: 'Alice', value: 1 },
+        { key: null, value: 1 },
+      ]);
+    });
+
+    it('leaves out the rows whose related record is outside a scope combining a smart field', async () => {
+      expect.assertions(1);
+
+      getScopeSpy.mockImplementation(async (_user, collectionName) => (
+        collectionName === 'RrsCustomer'
+          ? {
+            aggregator: 'or',
+            conditions: [
+              { field: 'nameAndCountry', operator: 'equal', value: 'Bob DE' },
+              { field: 'name', operator: 'equal', value: 'Carol' },
+            ],
+          }
+          : null));
+      const params = { timezone, groupByFieldName: 'beneficiary:name' };
+      const result = await new PieStatGetter(TransactionModel, params, options, user).perform();
+
+      expect(_.sortBy(result.value, 'key')).toStrictEqual([
+        { key: 'Bob', value: 1 },
+        { key: null, value: 1 },
+      ]);
     });
 
     it('keeps in the empty group a row referencing a deleted related record', async () => {
