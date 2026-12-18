@@ -432,6 +432,23 @@ describe('service > redact copies', () => {
       expect(served.map(({ zone }) => zone)).toStrictEqual([null, '{ code: 1 }']);
     });
 
+    it('checks a key with getters as it is stored', async () => {
+      expect.assertions(1);
+      const Code = define('RcCode', { _id: mongoose.Schema.Types.Mixed, country: String }, [{ field: 'country', type: 'String' }]);
+      const key = new mongoose.Schema(
+        { code: { type: String, get: (code) => code?.toLowerCase() } },
+        { _id: false, toObject: { getters: true } },
+      );
+      const Item = define('RcItem', { code: { type: key, ref: 'RcCode' } }, [reference('code', 'RcCode')]);
+      await Code.deleteMany({});
+      await Code.create([{ _id: { code: 'ABC' }, country: 'DE' }, { _id: { code: 'abc' }, country: 'FR' }]);
+      scopeOn('RcCode');
+
+      const served = await serveOne(Item, new Item({ code: { code: 'ABC' } }));
+
+      expect(served.code).toBeNull();
+    });
+
     it('serves related records each populated on the other one', async () => {
       expect.assertions(3);
       const Twin = define('RcTwin', {

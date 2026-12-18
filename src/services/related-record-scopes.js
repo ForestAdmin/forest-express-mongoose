@@ -127,11 +127,11 @@ function isKeySubdocument(value, objectKeys) {
     || Boolean(schema.path('_id')?.options.auto);
 }
 
-// A key as stored: without the virtuals of its schema, nor the `_id` mongoose adds to a
+// A key as stored: without the getters and virtuals of its schema, nor the `_id` mongoose adds to a
 // subdocument when the key of the related model has none.
 function storedKey(key, model, referencedKey) {
   if (!key?.$__) return key;
-  const stored = key.toObject({ virtuals: false, transform: false });
+  const stored = key.toObject({ virtuals: false, transform: false, getters: false });
   return model?.schema.path(`${referencedKey}._id`) ? stored : _.omit(stored, '_id');
 }
 
