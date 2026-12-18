@@ -85,6 +85,9 @@ exports.init = (opts) => {
 
   exports.Flattener = Flattener;
 
+  // Called by forest-express before it serializes records read as stored.
+  exports.redactRelatedRecords = require('./services/related-record-scopes').redactCopies;
+
   exports.Stripe = {
     getCustomer(customerModel, customerField, customerId) {
       return new P((resolve, reject) => {
