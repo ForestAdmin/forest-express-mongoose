@@ -1,3 +1,10 @@
+# [9.7.0](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.6.15...v9.7.0) (2026-12-18)
+
+
+### Features
+
+* **scopes:** apply the related collection's scope to related records ([#1141](https://github.com/ForestAdmin/forest-express-mongoose/issues/1141)) ([d288917](https://github.com/ForestAdmin/forest-express-mongoose/commit/d288917db4cf932e3971f87205739749b14bee24))
+
 ## [9.6.15](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.6.14...v9.6.15) (2026-12-03)
 
 
