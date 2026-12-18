@@ -1,8 +1,12 @@
 const _ = require('lodash');
 const Interface = require('forest-express');
 const utils = require('../utils/schema');
+const Flattener = require('./flattener');
+const FiltersParser = require('./filters-parser');
 
-function SearchBuilder(model, opts, params, searchFields) {
+const { MATCHES_NOTHING } = FiltersParser;
+
+function SearchBuilder(model, opts, params, searchFields, user) {
   const schema = Interface.Schemas.schemas[utils.getModelName(model)];
   const fieldsSearched = [];
 
@@ -10,9 +14,24 @@ function SearchBuilder(model, opts, params, searchFields) {
 
   this.getFieldsSearched = () => fieldsSearched;
 
+  // A reference holds the key of its related record, so a reference whose related records the
+  // user may not all see is not searched, as agent v2 leaves out the keys of scoped relations.
+  const getReferencesHidingRecords = async () => {
+    if (!user) return new Set();
+
+    const paths = await Promise.all(schema.fields
+      .filter((field) => field.reference)
+      .map(async (field) => (
+        await FiltersParser.relatedScopeCondition(field, user, params.timezone, opts)
+          ? Flattener.unflattenFieldName(field.field)
+          : null)));
+    return new Set(paths.filter(Boolean));
+  };
+
   this.getConditions = async () => {
     this.hasSmartFieldSearch = false;
     const orQuery = { $or: [] };
+    const referencesHidingRecords = await getReferencesHidingRecords();
 
     function pushCondition(condition, fieldName) {
       orQuery.$or.push(condition);
@@ -21,7 +40,8 @@ function SearchBuilder(model, opts, params, searchFields) {
 
     _.each(model.schema.paths, (value, key) => {
       if ((searchFields && !searchFields.includes(value.path))
-        || value.path === model.schema.options.versionKey) {
+        || value.path === model.schema.options.versionKey
+        || referencesHidingRecords.has(value.path)) {
         return;
       }
 
@@ -92,7 +112,9 @@ function SearchBuilder(model, opts, params, searchFields) {
       }
     }));
 
-    return orQuery.$or.length ? orQuery : {};
+    if (orQuery.$or.length) return orQuery;
+    // A search with nothing to search matches no record, as the list answers it.
+    return this.hasSmartFieldSearch ? {} : MATCHES_NOTHING;
   };
 
   this.getWhere = async (jsonQuery) => {

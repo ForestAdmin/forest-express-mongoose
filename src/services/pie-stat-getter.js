@@ -4,6 +4,9 @@ import moment from 'moment';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
+import {
+  emptyHiddenHeldKeys, redactKeysHeldBy, visibleJoinedRowsStages,
+} from './related-record-scopes';
 
 class PieStatGetter {
   constructor(model, params, opts, user) {
@@ -20,10 +23,16 @@ class PieStatGetter {
     return currentField.reference ? currentField : null;
   }
 
+  // A row whose related record the scope hides is left out, rather than grouped by a hidden value.
+  async _leaveOutHiddenRelatedRecords(field, timezone, jsonQuery) {
+    const stages = await visibleJoinedRowsStages(field, this._user, timezone, this._opts);
+    if (stages) jsonQuery.push(...stages);
+  }
+
   async perform() {
     const params = await getScopedParams(this._params, this._model, this._user);
     const field = _.find(this._schema.fields, { field: params.groupByFieldName });
-    const queryBuilder = new QueryBuilder(this._model, params, this._opts);
+    const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);
     const populateGroupByField = this._getReference(params.groupByFieldName);
     const groupByFieldName = populateGroupByField
       ? params.groupByFieldName.replace(':', '.') : params.groupByFieldName;
@@ -31,6 +40,7 @@ class PieStatGetter {
     const jsonQuery = await queryBuilder.getQueryWithFiltersAndJoins(null);
     if (populateGroupByField) {
       queryBuilder.addJoinToQuery(populateGroupByField, jsonQuery);
+      await this._leaveOutHiddenRelatedRecords(populateGroupByField, params.timezone, jsonQuery);
     }
 
     const query = this._model.aggregate(jsonQuery);
@@ -54,6 +64,21 @@ class PieStatGetter {
         .sort({ value: -1 })
         .exec(),
     };
+
+    const subFieldName = params.groupByFieldName.split(':')[1];
+    if (populateGroupByField && subFieldName) {
+      records.value = await emptyHiddenHeldKeys(
+        populateGroupByField, subFieldName, records.value, this._user, params.timezone, this._opts,
+      );
+    }
+    // Grouped by the reference itself, each slice is keyed by the related record served whole.
+    if (populateGroupByField && !subFieldName) {
+      const relatedRecords = records.value.map((slice) => slice.key).filter(_.isPlainObject);
+      await redactKeysHeldBy(
+        utils.getReferenceModel(this._opts, populateGroupByField.reference),
+        relatedRecords, this._user, params.timezone,
+      );
+    }
 
     if (field && field.type === 'Date') {
       _.each(records.value, (record) => {

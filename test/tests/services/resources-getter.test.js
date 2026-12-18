@@ -19,9 +19,12 @@ describe('service > resources-getter', () => {
   let UserModel;
   let FilmModel;
   let scopeSpy;
+  let relatedScopeSpy;
 
   beforeAll(async () => {
     scopeSpy = jest.spyOn(Interface.scopeManager, 'getScopeForUser').mockReturnValue(null);
+    relatedScopeSpy = jest.spyOn(Interface.scopeManager, 'scopeAppliesToRelatedRecords')
+      .mockResolvedValue(false);
 
     Interface.Schemas = {
       schemas: {
@@ -164,6 +167,7 @@ describe('service > resources-getter', () => {
 
   afterAll(async () => {
     scopeSpy.mockRestore();
+    relatedScopeSpy.mockRestore();
     await mongoose.connection.close();
   });
 

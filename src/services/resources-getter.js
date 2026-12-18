@@ -3,13 +3,16 @@ import Interface from 'forest-express';
 import QueryBuilder from './query-builder';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
+import redactRelatedRecords from './related-record-scopes';
 
 class ResourcesGetter {
-  constructor(model, opts, params, user) {
+  // Customer code passes `{ redactRelatedRecords: false }` to read related records as stored.
+  constructor(model, opts, params, user, { redactRelatedRecords: redact = true } = {}) {
     this._model = model;
     this._opts = { Mongoose: this._model.base, connections: this._model.base.connections };
     this._params = params;
     this._user = user;
+    this._redactRelatedRecords = redact;
   }
 
   _getSegment() {
@@ -40,7 +43,7 @@ class ResourcesGetter {
     let fieldsSearched = null;
     const segment = await this._getSegmentCondition();
     const jsonQuery = [];
-    const queryBuilder = new QueryBuilder(this._model, params, this._opts);
+    const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);
 
     await queryBuilder.addFiltersAndJoins(jsonQuery, segment);
 
@@ -62,6 +65,9 @@ class ResourcesGetter {
     await queryBuilder.joinAllReferences(jsonQuery);
 
     const records = await this._model.aggregate(jsonQuery);
+    if (this._redactRelatedRecords) {
+      await redactRelatedRecords(this._model, records, this._user, params.timezone);
+    }
     return [records, fieldsSearched];
   }
 
@@ -69,7 +75,7 @@ class ResourcesGetter {
     const params = await getScopedParams(this._params, this._model, this._user);
     const segment = await this._getSegmentCondition();
 
-    const queryBuilder = new QueryBuilder(this._model, params, this._opts);
+    const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);
     const jsonQuery = await queryBuilder.getQueryWithFiltersAndJoins(segment);
     queryBuilder.addCountToQuery(jsonQuery);
 

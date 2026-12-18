@@ -5,13 +5,18 @@ const ResourcesGetter = require('./resources-getter');
 const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const { isObjectId } = require('../utils/object-id');
+const redactRelatedRecords = require('./related-record-scopes').default;
+
+// MongoDB's code for a write a unique index refuses.
+const DUPLICATE_KEY_ERROR_CODE = 11000;
 
 class ResourceUpdater {
-  constructor(model, params, record, user) {
+  constructor(model, params, record, user, { redactRelatedRecords: redact = true } = {}) {
     this._model = model;
     this._params = params;
     this._record = record;
     this._user = user;
+    this._redactRelatedRecords = redact;
   }
 
   async perform() {
@@ -39,17 +44,23 @@ class ResourceUpdater {
       if (field.reference) { query.populate({ path: field.field, strictPopulate: false }); }
     });
 
+    let updatedRecord;
     try {
-      return query.lean().exec();
+      updatedRecord = await query.lean().exec();
     } catch (error) {
-      if (error.message.indexOf('Cast to') > -1 && error.message.indexOf('failed for value') > -1) {
-        Interface.logger.warn(`Cannot update the ${modelName} #${recordId} because of a "type" key usage (which is a reserved keyword in Mongoose).`);
-      } else {
-        Interface.logger.error(`Cannot update the ${modelName} #${recordId} because of an unexpected issue: ${error}`);
-      }
-
+      // A value its field refuses, or a unique index refuses, is the caller's error, answered
+      // without an agent log.
+      if (['ValidationError', 'CastError'].includes(error.name)
+        || error.code === DUPLICATE_KEY_ERROR_CODE) throw error;
+      Interface.logger.error(`Cannot update the ${modelName} #${recordId} because of an unexpected issue: ${error}`);
       throw error;
     }
+
+    if (updatedRecord && this._redactRelatedRecords) {
+      await redactRelatedRecords(this._model, [updatedRecord], this._user, this._params.timezone);
+    }
+
+    return updatedRecord;
   }
 
   // The record the URL names. A body id may only repeat it, and a caller that passes

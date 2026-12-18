@@ -4,8 +4,15 @@ import Interface, { BaseFiltersParser, BaseOperatorDateParser, SchemaUtils } fro
 import { NoMatchingOperatorError, InvalidFiltersFormatError } from './errors';
 import utils from '../utils/schema';
 import Flattener from './flattener';
+import getScopedParams from '../utils/scopes';
 
 const AGGREGATOR_OPERATORS = ['and', 'or'];
+
+const MATCHES_NOTHING = { _id: { $in: [] } };
+
+const warningFor = (collectionName, error) => (
+  `Related ${collectionName} records served empty, their scope could not be checked: ${error.message}`
+);
 
 const { FLATTEN_SEPARATOR } = Flattener;
 
@@ -28,7 +35,7 @@ function buildNumberParser(Mongoose) {
   };
 }
 
-function FiltersParser(model, timezone, options) {
+function FiltersParser(model, timezone, options, user) {
   const modelSchema = Interface.Schemas.schemas[utils.getModelName(model)];
 
   const parseNumber = buildNumberParser(options.Mongoose);
@@ -117,7 +124,9 @@ function FiltersParser(model, timezone, options) {
       case mongooseTypes.Boolean:
         return parseBoolean;
       case 'ObjectId':
+      case 'objectid':
       case mongooseTypes.ObjectId:
+      case options.Mongoose.Types.ObjectId:
         return parseObjectId;
       case 'String':
       case String:
@@ -190,7 +199,7 @@ function FiltersParser(model, timezone, options) {
       case 'blank':
         return { $in: [null, ''] };
       case 'equal':
-        return parseFct(value);
+        return value === null ? null : parseFct(value);
       case 'in':
         return (Array.isArray(value))
           ? { $in: parseFct(value) }
@@ -224,7 +233,7 @@ function FiltersParser(model, timezone, options) {
 
     const [fieldName, subFieldName] = this.formatField(condition.field).split('.');
     if (!subFieldName) {
-      return condition;
+      return this.restrictReferenceKeyCondition(condition, fieldName);
     }
 
     // Mongoose Aggregate don't parse the value automatically.
@@ -239,16 +248,28 @@ function FiltersParser(model, timezone, options) {
     }
 
     const subModel = utils.getReferenceModel(options, field.reference);
-    const subModelFilterParser = new FiltersParser(subModel, timezone, options);
+    const subModelFilterParser = new FiltersParser(subModel, timezone, options, user);
     const newCondition = {
       operator: condition.operator,
       value: condition.value,
       field: Flattener.unflattenFieldName(subFieldName),
     };
-    const query = await subModelFilterParser.perform(JSON.stringify(newCondition));
-    const [, referencedKey] = field.reference.split('.');
-    const subModelRecords = await subModel.find(query);
-    const subModelIds = subModelRecords.map((record) => record[referencedKey]);
+    // A key the related record holds follows its own collection's scope, as on the listed record.
+    const subCondition = await subModelFilterParser
+      .restrictReferenceKeyCondition(newCondition, subFieldName);
+    const referencedKey = utils.getReferenceField(field.reference);
+    // `find` casts the values and runs the related model's query hooks, as it did unscoped.
+    const matchingRecords = await subModel
+      .find(await subModelFilterParser.perform(JSON.stringify(subCondition)));
+    const matchingKeys = matchingRecords.map((record) => record[referencedKey]);
+    const scope = user
+      ? await FiltersParser.relatedScopeCondition(field, user, timezone, options)
+      : null;
+
+    // A related record the scope hides matches no condition, whatever its operator.
+    const subModelIds = scope
+      ? await FiltersParser.relatedKeysAmong(field, scope, matchingKeys, options)
+      : matchingKeys;
 
     const resultCondition = {
       field: fieldName,
@@ -269,8 +290,137 @@ function FiltersParser(model, timezone, options) {
     return resultCondition;
   };
 
+  // A condition on the reference itself reads the related record's key, so it matches what it
+  // matches unscoped, less the rows whose related record is hidden: on a row with no related
+  // record, or on a related record the user may see. `blank` already leaves out every stored key.
+  this.restrictReferenceKeyCondition = async (condition, fieldName) => {
+    if (!user || condition.operator === 'blank') return condition;
+
+    const field = SchemaUtils.getField(modelSchema, fieldName);
+    // A smart relationship is filtered by the customer's own code, never by its stored key.
+    if (!field?.reference || field.isVirtual) return condition;
+
+    const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
+    if (!scope) return condition;
+
+    // Parsed as the reference itself is, so a value that names no key matches none, as unscoped.
+    const [matchingKey] = Object.values(await this.perform(JSON.stringify(condition)));
+    const relatedModel = utils.getReferenceModel(options, field.reference);
+    const uncastQuery = { [utils.getReferenceField(field.reference)]: matchingKey };
+    let query;
+    try {
+      // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
+      query = relatedModel.find().cast(relatedModel, uncastQuery);
+    } catch {
+      // A value no key can take is left as written, and the aggregate compares it as the
+      // filter does with the related scope off.
+      query = uncastQuery;
+    }
+
+    // A reference holding several keys holds none when its list is empty, not only when null.
+    const noRelatedRecord = [{ field: condition.field, operator: 'equal', value: null }];
+    if (Array.isArray(field.type)) {
+      noRelatedRecord.push({ field: condition.field, operator: 'equal', value: [] });
+    }
+
+    // The condition itself stays, since on a reference holding several keys a visible one that
+    // matches does not mean the whole reference does.
+    return {
+      aggregator: 'and',
+      conditions: [
+        condition,
+        {
+          aggregator: 'or',
+          conditions: [
+            ...noRelatedRecord,
+            {
+              field: fieldName,
+              operator: 'in',
+              value: await FiltersParser.relatedKeys(field, { $and: [query, scope] }, options),
+            },
+          ],
+        },
+      ],
+    };
+  };
+
   this.replaceAllReferences = async (filtersString) => BaseFiltersParser
     .perform(filtersString, this.formatAggregationForReferences, this.formatConditionForReferences);
 }
+
+/**
+ * The condition a related record must meet to be seen, when the server flags its collection's
+ * scope as applying to related records; null when nothing restricts it. A scope that cannot be
+ * checked lets no related record be seen, as the records it serves are then empty.
+ */
+FiltersParser.relatedScopeCondition = async (field, user, timezone, options) => {
+  if (!field?.reference) return null;
+
+  const collectionName = utils.getReferenceCollectionName(field.reference);
+  try {
+    if (!await Interface.scopeManager.scopeAppliesToRelatedRecords(user, collectionName)) {
+      return null;
+    }
+
+    const relatedModel = utils.getReferenceModel(options, field.reference);
+    if (!relatedModel) throw new Error(`the model ${collectionName} is not loaded`);
+
+    const params = await getScopedParams({ timezone }, relatedModel, user);
+    if (!params.filters) return null;
+
+    const scopeParser = new FiltersParser(relatedModel, timezone, options);
+    const filters = await scopeParser.replaceAllReferences(params.filters);
+    return await scopeParser.perform(JSON.stringify(filters));
+  } catch (error) {
+    Interface.logger.warn(warningFor(collectionName, error));
+    return MATCHES_NOTHING;
+  }
+};
+
+// The keys of the related records matching `condition`, read without loading the records.
+// An aggregate matches a scope's values as the filters parser built them, as a scope on the
+// listed collection is matched, where `find` would cast them and throw on some.
+FiltersParser.relatedKeys = async (field, condition, options) => {
+  const relatedModel = utils.getReferenceModel(options, field.reference);
+  const referencedKey = utils.getReferenceField(field.reference);
+  const records = await relatedModel
+    .aggregate([{ $match: condition }, { $project: { [referencedKey]: 1 } }]);
+  return records.map((record) => record[referencedKey]);
+};
+
+// The keys of the related records `scope` lets through, among `amongKeys` when given.
+FiltersParser.relatedKeysAmong = async (field, scope, amongKeys, options) => {
+  if (scope === MATCHES_NOTHING) return [];
+
+  const referencedKey = utils.getReferenceField(field.reference);
+  const condition = amongKeys
+    ? { $and: [{ [referencedKey]: { $in: amongKeys } }, scope] }
+    : scope;
+  return FiltersParser.relatedKeys(field, condition, options);
+};
+
+/**
+ * The conditions of `params.filters` for `user`. When getScopedParams kept the caller's own scope
+ * apart, it is intersected as written, as agent v2 does: it decides which rows exist for them, so
+ * related scopes restrict only the request's filters.
+ */
+FiltersParser.scopedConditions = async (model, params, options, user) => {
+  const conditionsOf = async (parser, filters) => {
+    if (!filters) return [];
+    const replaced = await parser.replaceAllReferences(filters);
+    return [await parser.perform(JSON.stringify(replaced))];
+  };
+  const parser = new FiltersParser(model, params.timezone, options, user);
+  if (!params.scopeKeptApart) return conditionsOf(parser, params.filters);
+
+  const scopeParser = new FiltersParser(model, params.timezone, options);
+  return [
+    ...await conditionsOf(parser, params.requestFilters),
+    ...await conditionsOf(scopeParser, params.scopeFilters),
+  ];
+};
+
+FiltersParser.MATCHES_NOTHING = MATCHES_NOTHING;
+FiltersParser.warningFor = warningFor;
 
 module.exports = FiltersParser;
