@@ -4933,10 +4933,10 @@ flatted@^2.0.0:
   resolved "https://registry.yarnpkg.com/flatted/-/flatted-2.0.2.tgz#4575b21e2bcee7434aa9be662f4b7b5f9c2b5138"
   integrity sha512-r5wGx7YeOwNWNlCA0wQ86zKyDLMQr+/RB8xy74M4hTphfmjlijTSSXGuH8rnvKZnfT9i+75zmd8jcKdMR4O6jA==
 
-forest-express@10.10.3:
-  version "10.10.3"
-  resolved "https://registry.yarnpkg.com/forest-express/-/forest-express-10.10.3.tgz#972af67f93a3d8f906e69fd0a585f65dcd505ad5"
-  integrity sha512-F9dZfFJ0QSEdCmqNsmRtWSbv/nv2t2flLWW/dkZrngVHVgjqHWgDIk0ksxvVlKOrNJQutH1N/1C9salei4HzMg==
+forest-express@10.11.1:
+  version "10.11.1"
+  resolved "https://registry.yarnpkg.com/forest-express/-/forest-express-10.11.1.tgz#2e9e96b4273fe8938ea24c0d9c6d94198c215a03"
+  integrity sha512-fbMj5oKWpP05DDDplzIVpq3HrYR3Udc/ZmxCTZc9hErpFBs93MoVfih3GhxYboLPRUSyp0N97KW1yzSsjSgs2g==
   dependencies:
     "@babel/runtime" "7.19.0"
     "@forestadmin/context" "1.42.11"
