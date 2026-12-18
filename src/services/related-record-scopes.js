@@ -98,8 +98,18 @@ function emptyPath(record, path) {
 }
 
 const WHOLE = { depth: null, maxArrayLength: null, maxStringLength: null };
-// Keys that are objects themselves compare once written out, whatever values they hold.
-const textOf = (key) => (_.isPlainObject(key) ? inspect(key, WHOLE) : String(key));
+const isBinary = (value) => Buffer.isBuffer(value) || value?._bsontype === 'Binary';
+
+// Keys compare once written out, whatever values they hold: an object key, a binary key and any
+// other key never read alike.
+function textOf(key) {
+  if (_.isPlainObject(key)) return `object:${inspect(key, WHOLE)}`;
+  if (isBinary(key)) {
+    const bytes = Buffer.isBuffer(key) ? key : key.buffer.subarray(0, key.position);
+    return `binary:${Buffer.from(bytes).toString('hex')}`;
+  }
+  return `value:${String(key)}`;
+}
 
 // Whether the keys of a model may be objects, so that an object with no key may be one itself.
 function hasObjectKeys(model, referencedKey) {
@@ -125,13 +135,16 @@ function storedKey(key, model, referencedKey) {
   return model?.schema.path(`${referencedKey}._id`) ? stored : _.omit(stored, '_id');
 }
 
+// A key that is an object itself, rather than the related record holding one.
+const isObjectKey = (value, referencedKey, objectKeys) => isKeySubdocument(value, objectKeys)
+  || (objectKeys && _.isPlainObject(value) && _.isNil(valuesOf(value)[referencedKey]));
+
 // A populated relation holds the related document, an unpopulated one its key.
 function keyOf(value, model, referencedKey, objectKeys) {
-  if (!_.isObject(value) || isObjectId(value)) return value;
+  if (!_.isObject(value) || isObjectId(value) || isBinary(value)) return value;
   if (isKeySubdocument(value, objectKeys)) return storedKey(value, model, referencedKey);
-  const key = valuesOf(value)[referencedKey];
-  if (_.isNil(key) && objectKeys && _.isPlainObject(value)) return value;
-  return storedKey(key, model, referencedKey);
+  if (isObjectKey(value, referencedKey, objectKeys)) return value;
+  return storedKey(valuesOf(value)[referencedKey], model, referencedKey);
 }
 
 // The references a record holds whose keys follow their related collection's scope.
@@ -187,7 +200,8 @@ async function redactLoadedRecords(
     if (!depth) return;
     // A related record served is a record too: the keys it holds follow their own collection's
     // scope.
-    const joined = loaded.map((record) => valueAt(record, path)).filter(isRelatedRecord);
+    const joined = loaded.map((record) => valueAt(record, path))
+      .filter((value) => isRelatedRecord(value) && !isObjectKey(value, referencedKey, objectKeys));
     if (!joined.length || !relatedModel) return;
     await redactLoadedRecords(
       relatedModel, joined, user, timezone, { depth: depth - 1, hide, seen },

@@ -385,6 +385,53 @@ describe('service > redact copies', () => {
       expect(served.map((record) => record.modifiedPaths())).toStrictEqual([[], []]);
     });
 
+    const scopeOn = (name) => {
+      Interface.scopeManager.scopeAppliesToRelatedRecords
+        .mockImplementation(async (_user, collectionName) => collectionName === name);
+      Interface.scopeManager.getScopeForUser.mockImplementation(async (_user, collectionName) => (
+        collectionName === name ? { field: 'country', operator: 'equal', value: 'FR' } : null));
+    };
+
+    it('checks the keys stored as binary data', async () => {
+      expect.assertions(1);
+      const Blob = define('RcBlob', { _id: Buffer, country: String }, [{ field: 'country', type: 'String' }]);
+      const File = define('RcFile', { blob: { type: Buffer, ref: 'RcBlob' } }, [reference('blob', 'RcBlob')]);
+      await Blob.deleteMany({});
+      await Blob.create([{ _id: Buffer.from('ab'), country: 'DE' }, { _id: Buffer.from('cd'), country: 'FR' }]);
+      scopeOn('RcBlob');
+
+      const served = await redactCopies(File, [
+        new File({ blob: Buffer.from('ab') }), new File({ blob: Buffer.from('cd') }),
+      ], user, { timezone });
+
+      expect(served.map(({ blob }) => blob && blob.toString())).toStrictEqual([null, 'cd']);
+    });
+
+    it('serves as stored a key that is an object holding a reference', async () => {
+      expect.assertions(2);
+      define('RcLot', { _id: mongoose.Schema.Types.Mixed, owner: ref }, [reference('owner')]);
+      const Plot = define('RcPlot', { site: { type: mongoose.Schema.Types.Mixed, ref: 'RcLot' } }, [reference('site', 'RcLot')]);
+      const plot = new Plot({ site: { owner: new ObjectId(BOB), code: 'x' } });
+
+      const served = await serveOne(Plot, plot);
+
+      expect(served).toBe(plot);
+      expect(String(served.site.owner)).toBe(BOB);
+    });
+
+    it('tells an object key from a text key written the same way', async () => {
+      expect.assertions(1);
+      const Zone = define('RcZone', { _id: mongoose.Schema.Types.Mixed, country: String }, [{ field: 'country', type: 'String' }]);
+      const Area = define('RcArea', { zone: { type: mongoose.Schema.Types.Mixed, ref: 'RcZone' } }, [reference('zone', 'RcZone')]);
+      await Zone.deleteMany({});
+      await Zone.create([{ _id: { code: 1 }, country: 'DE' }, { _id: '{ code: 1 }', country: 'FR' }]);
+      scopeOn('RcZone');
+
+      const served = await redactCopies(Area, [new Area({ zone: { code: 1 } }), new Area({ zone: '{ code: 1 }' })], user, { timezone });
+
+      expect(served.map(({ zone }) => zone)).toStrictEqual([null, '{ code: 1 }']);
+    });
+
     it('serves related records each populated on the other one', async () => {
       expect.assertions(3);
       const Twin = define('RcTwin', {
