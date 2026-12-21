@@ -108,6 +108,8 @@ function textOf(key) {
     const bytes = Buffer.isBuffer(key) ? key : key.buffer.subarray(0, key.position);
     return `binary:${Buffer.from(bytes).toString('hex')}`;
   }
+  // A date written out drops its milliseconds.
+  if (_.isDate(key)) return `date:${key.getTime()}`;
   return `value:${String(key)}`;
 }
 

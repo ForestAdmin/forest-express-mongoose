@@ -433,6 +433,24 @@ describe('service > redact copies', () => {
       expect(served.map(({ kept }) => kept && text(kept))).toStrictEqual([null, text(visibleKey)]);
     });
 
+    it('tells apart date keys stored within the same second', async () => {
+      expect.assertions(1);
+      const hiddenKey = new Date('2020-01-01T00:00:00.100Z');
+      const visibleKey = new Date('2020-01-01T00:00:00.200Z');
+      const Day = define('RcDay', { _id: Date, country: String }, [{ field: 'country', type: 'String' }]);
+      const Event = define('RcEvent', { day: { type: Date, ref: 'RcDay' } }, [reference('day', 'RcDay')]);
+      await Day.deleteMany({});
+      await Day.create([{ _id: hiddenKey, country: 'DE' }, { _id: visibleKey, country: 'FR' }]);
+      scopeOn('RcDay');
+
+      const served = await redactCopies(Event, [
+        new Event({ day: hiddenKey }), new Event({ day: visibleKey }),
+      ], user, { timezone });
+
+      expect(served.map(({ day }) => day && day.toISOString()))
+        .toStrictEqual([null, visibleKey.toISOString()]);
+    });
+
     it('empties a related record loaded without its key beside a visible key written alike', async () => {
       expect.assertions(1);
       const Tag = define('RcTag', { _id: String, name: String, country: String }, [{ field: 'country', type: 'String' }]);
