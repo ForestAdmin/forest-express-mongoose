@@ -208,6 +208,14 @@ describe('service > redact copies', () => {
       ]]);
     });
 
+    it('checks an ObjectId key written as text as the ObjectId it stands for', async () => {
+      expect.assertions(1);
+
+      const served = await serve([{ _id: VISIBLE, buyer: ALICE }, { _id: HIDDEN, buyer: BOB }]);
+
+      expect(served.map(({ buyer }) => buyer)).toStrictEqual([ALICE, null]);
+    });
+
     it('empties a related record loaded through another one', async () => {
       expect.assertions(2);
       const [alice, bob] = [new ObjectId(ALICE), new ObjectId(BOB)];
@@ -405,6 +413,39 @@ describe('service > redact copies', () => {
       ], user, { timezone });
 
       expect(served.map(({ blob }) => blob && blob.toString())).toStrictEqual([null, 'cd']);
+    });
+
+    it.each([
+      ['Decimal128', mongoose.Schema.Types.Decimal128, ['1.5', '2.5'], String],
+      ['Date', Date, [new Date('2020-01-01'), new Date('2020-01-02')], (key) => key.toISOString()],
+    ])('checks the keys stored as a %s', async (name, type, [hiddenKey, visibleKey], text) => {
+      expect.assertions(1);
+      const Kept = define(`RcKept${name}`, { _id: type, country: String }, [{ field: 'country', type: 'String' }]);
+      const Held = define(`RcHeld${name}`, { kept: { type, ref: `RcKept${name}` } }, [reference('kept', `RcKept${name}`)]);
+      await Kept.deleteMany({});
+      await Kept.create([{ _id: hiddenKey, country: 'DE' }, { _id: visibleKey, country: 'FR' }]);
+      scopeOn(`RcKept${name}`);
+
+      const served = await redactCopies(Held, [
+        new Held({ kept: hiddenKey }), new Held({ kept: visibleKey }),
+      ], user, { timezone });
+
+      expect(served.map(({ kept }) => kept && text(kept))).toStrictEqual([null, text(visibleKey)]);
+    });
+
+    it('empties a related record loaded without its key beside a visible key written alike', async () => {
+      expect.assertions(1);
+      const Tag = define('RcTag', { _id: String, name: String, country: String }, [{ field: 'country', type: 'String' }]);
+      const Label = define('RcLabel', { tag: { type: String, ref: 'RcTag' } }, [reference('tag', 'RcTag')]);
+      await Tag.deleteMany({});
+      await Tag.create([{ _id: 'undefined', country: 'FR' }]);
+      scopeOn('RcTag');
+
+      const served = await redactCopies(Label, [
+        { tag: { name: 'Secret', country: 'DE' } }, { tag: 'undefined' },
+      ], user, { timezone });
+
+      expect(served.map(({ tag }) => tag)).toStrictEqual([null, 'undefined']);
     });
 
     it('serves as stored a key that is an object holding a reference', async () => {

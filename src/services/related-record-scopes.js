@@ -139,12 +139,26 @@ function storedKey(key, model, referencedKey) {
 const isObjectKey = (value, referencedKey, objectKeys) => isKeySubdocument(value, objectKeys)
   || (objectKeys && _.isPlainObject(value) && _.isNil(valuesOf(value)[referencedKey]));
 
-// A populated relation holds the related document, an unpopulated one its key.
+// A populated relation holds the related document, an unpopulated one its key: a BSON value such as
+// an ObjectId or a Decimal128, a date, binary data or a scalar.
 function keyOf(value, model, referencedKey, objectKeys) {
-  if (!_.isObject(value) || isObjectId(value) || isBinary(value)) return value;
+  if (!_.isObject(value) || isObjectId(value) || value._bsontype || _.isDate(value)
+    || isBinary(value)) return value;
   if (isKeySubdocument(value, objectKeys)) return storedKey(value, model, referencedKey);
   if (isObjectKey(value, referencedKey, objectKeys)) return value;
   return storedKey(valuesOf(value)[referencedKey], model, referencedKey);
+}
+
+// A key written as text, such as an ObjectId read from JSON, is cast to the type the related
+// records store it as, which the query compares it with. One that does not cast matches none.
+function castKey(key, model, referencedKey) {
+  const schemaType = referencedKey && model?.schema.path(referencedKey);
+  if (_.isObject(key) || _.isNil(key) || !schemaType?.cast) return key;
+  try {
+    return schemaType.cast(key);
+  } catch (error) {
+    return key;
+  }
 }
 
 // The references a record holds whose keys follow their related collection's scope.
@@ -176,7 +190,11 @@ async function redactLoadedRecords(
 
     const relatedModel = utils.getReferenceModel(opts, field.reference);
     const objectKeys = hasObjectKeys(relatedModel, referencedKey);
-    const keyAt = (record) => keyOf(valueAt(record, path), relatedModel, referencedKey, objectKeys);
+    const keyAt = (record) => castKey(
+      keyOf(valueAt(record, path), relatedModel, referencedKey, objectKeys),
+      relatedModel,
+      referencedKey,
+    );
     const isWithoutKey = (record) => _.isNil(keyAt(record))
       && isRelatedRecord(valueAt(record, path));
     const loaded = unseen.filter((record) => !_.isNil(keyAt(record)) || isWithoutKey(record));
@@ -193,7 +211,7 @@ async function redactLoadedRecords(
         ));
       }
       loaded
-        .filter((record) => !visible.has(textOf(keyAt(record))))
+        .filter((record) => isWithoutKey(record) || !visible.has(textOf(keyAt(record))))
         .forEach((record) => hide(record, path));
     }
 
