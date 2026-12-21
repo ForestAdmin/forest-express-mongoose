@@ -1,9 +1,13 @@
+import { inspect } from 'util';
 import _ from 'lodash';
 import Interface from 'forest-express';
 import utils from '../utils/schema';
 import Flattener from './flattener';
 import FiltersParser from './filters-parser';
 import { isObjectId } from '../utils/object-id';
+import {
+  copyObject, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
+} from '../utils/mongoose-document';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
 
@@ -81,17 +85,82 @@ export async function visibleJoinedRowsStages(field, user, timezone, options) {
   ];
 }
 
-// A populated relation holds the related document, an unpopulated one its key.
-function keyOf(value, referencedKey) {
-  if (value === null || value === undefined) return value;
-  if (typeof value !== 'object' || isObjectId(value)) return value;
-  return value[referencedKey];
+// A related record, rather than its key: an ObjectId, or another BSON value such as a UUID.
+const isRelatedRecord = (value) => _.isObject(value) && !Buffer.isBuffer(value)
+  && !value._bsontype && !_.isEmpty(value);
+
+function emptyPath(record, path) {
+  // An immutable reference keeps its loaded value on a saved document unless told otherwise.
+  if (typeof record.set === 'function') record.set(path, null, { overwriteImmutable: true });
+  else _.set(record, path, null);
+  // Mongoose records the error of a setter that does not accept null, and keeps the value.
+  if (!_.isNil(valueAt(record, path))) storeAt(record, path, null);
 }
 
-function setPath(record, path, value) {
-  // An immutable reference keeps its loaded value on a saved document unless told otherwise.
-  if (typeof record.set === 'function') record.set(path, value, { overwriteImmutable: true });
-  else _.set(record, path, value);
+const WHOLE = { depth: null, maxArrayLength: null, maxStringLength: null };
+const isBinary = (value) => Buffer.isBuffer(value) || value?._bsontype === 'Binary';
+
+// Keys compare once written out, whatever values they hold: an object key, a binary key and any
+// other key never read alike.
+function textOf(key) {
+  if (_.isPlainObject(key)) return `object:${inspect(key, WHOLE)}`;
+  if (isBinary(key)) {
+    const bytes = Buffer.isBuffer(key) ? key : key.buffer.subarray(0, key.position);
+    return `binary:${Buffer.from(bytes).toString('hex')}`;
+  }
+  // A date written out drops its milliseconds.
+  if (_.isDate(key)) return `date:${key.getTime()}`;
+  return `value:${String(key)}`;
+}
+
+// Whether the keys of a model may be objects, so that an object with no key may be one itself.
+function hasObjectKeys(model, referencedKey) {
+  const schema = referencedKey && model?.schema;
+  return schema?.pathType(referencedKey) === 'nested'
+    || ['Mixed', 'Embedded'].includes(schema?.path(referencedKey)?.instance);
+}
+
+// A key declared with a schema of its own is loaded as a subdocument. One whose schema declares an
+// `_id`, rather than mongoose adding it, is a related record embedded whole.
+function isKeySubdocument(value, objectKeys) {
+  if (!objectKeys || !value.$isSingleNested) return false;
+  const schema = schemaOf(value);
+  return !['nested', 'real'].includes(schema.pathType('_id'))
+    || Boolean(schema.path('_id')?.options.auto);
+}
+
+// A key as stored: without the getters and virtuals of its schema, nor the `_id` mongoose adds to a
+// subdocument when the key of the related model has none.
+function storedKey(key, model, referencedKey) {
+  if (!key?.$__) return key;
+  const stored = key.toObject({ virtuals: false, transform: false, getters: false });
+  return model?.schema.path(`${referencedKey}._id`) ? stored : _.omit(stored, '_id');
+}
+
+// A key that is an object itself, rather than the related record holding one.
+const isObjectKey = (value, referencedKey, objectKeys) => isKeySubdocument(value, objectKeys)
+  || (objectKeys && _.isPlainObject(value) && _.isNil(valuesOf(value)[referencedKey]));
+
+// A populated relation holds the related document, an unpopulated one its key: a BSON value such as
+// an ObjectId or a Decimal128, a date, binary data or a scalar.
+function keyOf(value, model, referencedKey, objectKeys) {
+  if (!_.isObject(value) || isObjectId(value) || value._bsontype || _.isDate(value)
+    || isBinary(value)) return value;
+  if (isKeySubdocument(value, objectKeys)) return storedKey(value, model, referencedKey);
+  if (isObjectKey(value, referencedKey, objectKeys)) return value;
+  return storedKey(valuesOf(value)[referencedKey], model, referencedKey);
+}
+
+// A key written as text, such as an ObjectId read from JSON, is cast to the type the related
+// records store it as, which the query compares it with. One that does not cast matches none.
+function castKey(key, model, referencedKey) {
+  const schemaType = referencedKey && model?.schema.path(referencedKey);
+  if (_.isObject(key) || _.isNil(key) || !schemaType?.cast) return key;
+  try {
+    return schemaType.cast(key);
+  } catch (error) {
+    return key;
+  }
 }
 
 // The references a record holds whose keys follow their related collection's scope.
@@ -99,11 +168,21 @@ function heldReferences(schema) {
   return (schema?.fields || []).filter(utils.isToOneReference);
 }
 
-async function redactLoadedRecords(model, records, user, timezone, withJoinedRecords) {
+/**
+ * @param {object} [options]
+ * @param {number} [options.depth] how many related records deep to go: the getters load one
+ * @param {(record: object, path: string) => void} [options.hide] what to do with a path to empty
+ * @param {Set<object>} [options.seen] the records already checked, since loaded ones may loop
+ */
+async function redactLoadedRecords(
+  model, records, user, timezone, { depth = 1, hide = emptyPath, seen = new Set() } = {},
+) {
   // A reference to a collection Mongoose does not hold has no records to redact.
-  if (!model || !records?.length) return;
+  if (!model) return;
   const schema = Interface.Schemas.schemas[utils.getModelName(model)];
-  if (!schema) return;
+  const unseen = _.uniq(records).filter((record) => record && !seen.has(record));
+  if (!schema || !unseen.length) return;
+  unseen.forEach((record) => seen.add(record));
 
   const opts = { Mongoose: model.base, connections: model.base.connections };
 
@@ -111,32 +190,41 @@ async function redactLoadedRecords(model, records, user, timezone, withJoinedRec
     const path = Flattener.unflattenFieldName(field.field);
     const referencedKey = utils.getReferenceField(field.reference);
 
-    const loaded = records.filter((record) => {
-      const key = keyOf(_.get(record, path), referencedKey);
-      return key !== null && key !== undefined;
-    });
+    const relatedModel = utils.getReferenceModel(opts, field.reference);
+    const objectKeys = hasObjectKeys(relatedModel, referencedKey);
+    const keyAt = (record) => castKey(
+      keyOf(valueAt(record, path), relatedModel, referencedKey, objectKeys),
+      relatedModel,
+      referencedKey,
+    );
+    const isWithoutKey = (record) => _.isNil(keyAt(record))
+      && isRelatedRecord(valueAt(record, path));
+    const loaded = unseen.filter((record) => !_.isNil(keyAt(record)) || isWithoutKey(record));
     if (!loaded.length) return;
 
-    const keys = _.uniqBy(
-      loaded.map((record) => keyOf(_.get(record, path), referencedKey)),
-      String,
-    );
+    const keys = _.uniqBy(loaded.map(keyAt).filter((key) => !_.isNil(key)), textOf);
     const visibleKeys = await visibleRelatedKeys(field, user, timezone, opts, keys);
     if (visibleKeys) {
-      const visible = new Set(visibleKeys.map(String));
+      const visible = new Set(visibleKeys.map(textOf));
+      if (loaded.some(isWithoutKey)) {
+        Interface.logger.warn(warningFor(
+          utils.getReferenceCollectionName(field.reference),
+          new Error(`loaded without their ${referencedKey}`),
+        ));
+      }
       loaded
-        .filter((record) => !visible.has(String(keyOf(_.get(record, path), referencedKey))))
-        .forEach((record) => setPath(record, path, null));
+        .filter((record) => isWithoutKey(record) || !visible.has(textOf(keyAt(record))))
+        .forEach((record) => hide(record, path));
     }
 
-    if (!withJoinedRecords) return;
+    if (!depth) return;
     // A related record served is a record too: the keys it holds follow their own collection's
-    // scope. Only its keys are loaded, so this goes no deeper.
-    const joined = loaded
-      .map((record) => _.get(record, path))
-      .filter((value) => value && typeof value === 'object' && !isObjectId(value));
+    // scope.
+    const joined = loaded.map((record) => valueAt(record, path))
+      .filter((value) => isRelatedRecord(value) && !isObjectKey(value, referencedKey, objectKeys));
+    if (!joined.length || !relatedModel) return;
     await redactLoadedRecords(
-      utils.getReferenceModel(opts, field.reference), joined, user, timezone, false,
+      relatedModel, joined, user, timezone, { depth: depth - 1, hide, seen },
     );
   }));
 }
@@ -171,7 +259,7 @@ export async function emptyHiddenHeldKeys(field, heldFieldName, slices, user, ti
  * records their own collection's scope hides, as a list serves them.
  */
 export async function redactKeysHeldBy(model, records, user, timezone) {
-  await redactLoadedRecords(model, records, user, timezone, false);
+  await redactLoadedRecords(model, records, user, timezone, { depth: 0 });
 }
 
 /**
@@ -185,6 +273,78 @@ export async function redactKeysHeldBy(model, records, user, timezone) {
  * request, which may follow a write that is already saved.
  */
 export default async function redactRelatedRecords(model, records, user, timezone) {
-  await redactLoadedRecords(model, records, user, timezone, true);
+  await redactLoadedRecords(model, records, user, timezone);
   return records;
+}
+
+/** The related records a record holds loaded, less those hidden: [path, record, its model]. */
+function relatedRecordsOf(model, record, hidden) {
+  const schema = Interface.Schemas.schemas[utils.getModelName(model)];
+  const opts = { Mongoose: model.base, connections: model.base.connections };
+  return heldReferences(schema)
+    .map((field) => {
+      const path = Flattener.unflattenFieldName(field.field);
+      return [path, valueAt(record, path), utils.getReferenceModel(opts, field.reference)];
+    })
+    .filter(([path, related, relatedModel]) => relatedModel && isRelatedRecord(related)
+      && !hidden.get(record)?.has(path));
+}
+
+function holdsHidden(model, record, hidden, seen = new Set()) {
+  if (hidden.has(record)) return true;
+  if (seen.has(record)) return false;
+  seen.add(record);
+  return relatedRecordsOf(model, record, hidden)
+    .some(([, related, relatedModel]) => holdsHidden(relatedModel, related, hidden, seen));
+}
+
+/**
+ * A copy of a record with the hidden ones it holds empty, the related records holding some copied
+ * too.
+ * @param {object} [source] what to copy: a related record embedded in the copy of another one has
+ * that copy as parent already
+ */
+function copyWithoutHidden(model, record, hidden, copies = new Map(), source = record) {
+  if (copies.has(record)) return copies.get(record);
+
+  const copy = copyObject(source);
+  copies.set(record, copy);
+
+  // A smart field value an earlier serialization wrote may come from a record hidden here. One
+  // custom code set itself is dropped with it, as nothing tells them apart.
+  const schema = Interface.Schemas.schemas[utils.getModelName(model)];
+  (schema?.fields || [])
+    .filter((field) => field.isVirtual && (field.get || field.value)
+      && Object.hasOwnProperty.call(copy, field.field))
+    .forEach((field) => { delete copy[field.field]; });
+
+  (hidden.get(record) ?? []).forEach((path) => writeOnCopy(copy, path, null));
+  relatedRecordsOf(model, record, hidden)
+    .filter(([, related, relatedModel]) => holdsHidden(relatedModel, related, hidden))
+    .forEach(([path, related, relatedModel]) => {
+      const held = valueAt(copy, path);
+      writeOnCopy(copy, path, copyWithoutHidden(relatedModel, related, hidden, copies, held));
+    });
+  return copy;
+}
+
+/**
+ * The records to serve for records read as stored: a copy where the scope of a related collection
+ * hides something, however deep the related records were loaded, the record given otherwise. The
+ * records given are never modified.
+ */
+export async function redactCopies(model, records, user, { timezone } = {}) {
+  const hidden = new Map();
+  const hide = (record, path) => {
+    if (!hidden.has(record)) hidden.set(record, new Set());
+    hidden.get(record).add(path);
+  };
+  await redactLoadedRecords(model, records, user, timezone || 'UTC', { depth: Infinity, hide });
+  if (!hidden.size) return records;
+
+  return records.map((record) => (
+    record && holdsHidden(model, record, hidden)
+      ? copyWithoutHidden(model, record, hidden)
+      : record
+  ));
 }
