@@ -1,3 +1,10 @@
+## [9.7.1](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.7.0...v9.7.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **scopes:** apply related scopes to records read by custom code ([#1142](https://github.com/ForestAdmin/forest-express-mongoose/issues/1142)) ([1346f60](https://github.com/ForestAdmin/forest-express-mongoose/commit/1346f608be31479f2c09c0c2df3c175a86886ed3))
+
 # [9.7.0](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.6.15...v9.7.0) (2026-12-18)
 
 
