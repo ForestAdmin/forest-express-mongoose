@@ -47,12 +47,14 @@ function likenesses(from, to) {
     holders.get(entry).push(at);
   }));
   const scores = from.flatMap(({ filled }, index) => {
-    const total = _.sumBy(filled, weightOf);
+    const counted = filled.filter((entry) => (
+      weightOf(entry) && (holders.get(entry) ?? []).length <= MAX_HOLDERS));
+    const total = _.sumBy(counted, weightOf);
     const weights = new Map();
-    filled.forEach((entry) => {
-      const places = holders.get(entry) ?? [];
-      if (places.length > MAX_HOLDERS || !weightOf(entry)) return;
-      places.forEach((at) => weights.set(at, (weights.get(at) ?? 0) + weightOf(entry)));
+    counted.forEach((entry) => {
+      (holders.get(entry) ?? []).forEach((at) => {
+        weights.set(at, (weights.get(at) ?? 0) + weightOf(entry));
+      });
     });
     return [...weights].map(([at, weight]) => ({
       index, at, weight, share: weight / total,
@@ -70,7 +72,7 @@ function likenesses(from, to) {
 
 /*
  * Pairs the elements of a list that have no id. In this order, an element sent is:
- * 1. one unchanged, at the same place first;
+ * 1. one unchanged, at the same place first, or from either end when others moved;
  * 2. the one most of whose values it shares, when no other comes as close;
  * 3. one edited in place, when as many were sent as served between two paired ones;
  * 4. the only one there with the same fields filled, when it is not closer to another.
@@ -97,9 +99,24 @@ function pairByContent(stored, served, sent) {
   };
 
   const pairSame = (textIn) => {
-    [...left].forEach((index) => {
-      if (to[index] && textIn(from[index]) === textIn(to[index])) pair(index, index);
-    });
+    const isSame = (index, at) => textIn(from[index]) === textIn(to[at]);
+    const added = to.length - from.length;
+    const countSame = (shift) => from
+      .filter((_element, index) => to[index + shift] && isSame(index, index + shift)).length;
+    if (!added || (added > 0 && countSame(0) >= countSame(added))) {
+      from.forEach((_element, index) => { if (isSame(index, index)) pair(index, index); });
+    } else {
+      // One was removed, or added before others: those before it are
+      // where they were, those after it moved.
+      const shortest = Math.min(from.length, to.length);
+      const before = _.range(shortest).findIndex((index) => !isSame(index, index));
+      _.range(before === -1 ? shortest : before).forEach((index) => pair(index, index));
+      _.range(1, shortest + 1).every((rank) => {
+        const [index, at] = [from.length - rank, to.length - rank];
+        if (isSame(index, at)) pair(index, at);
+        return isSame(index, at);
+      });
+    }
     const places = _.groupBy([...free], (at) => textIn(to[at]));
     [...left].forEach((index) => {
       const at = places[textIn(from[index])]?.shift();
