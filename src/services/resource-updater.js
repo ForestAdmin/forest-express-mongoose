@@ -34,7 +34,7 @@ class ResourceUpdater {
     delete this._record._id;
 
     const flattenedFields = Flattener.getFlattenedFieldsName(schema.fields);
-    const { changes, putBack } = await keepHiddenKeys(
+    const changes = await keepHiddenKeys(
       this._model, recordId, this._record, this._user, this._params.timezone,
     );
 
@@ -52,7 +52,7 @@ class ResourceUpdater {
     try {
       updatedRecord = await query.lean().exec();
     } catch (cause) {
-      const error = withoutHiddenKeys(cause, putBack);
+      const error = withoutHiddenKeys(cause, this._record, changes);
       // A value its field refuses, or a unique index refuses, is the caller's error, answered
       // without an agent log.
       if (['ValidationError', 'CastError'].includes(error.name)
