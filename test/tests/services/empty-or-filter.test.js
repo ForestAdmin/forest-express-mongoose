@@ -67,11 +67,13 @@ describe('services > a scope holding an "or" without conditions', () => {
   });
 
   it('serves the related records when nothing restricts them', async () => {
-    expect.assertions(1);
+    expect.assertions(2);
     scopeSpy.mockResolvedValue(null);
-
     const getter = new HasManyGetter(ShelfModel, BookModel, options, relatedParams, user);
 
+    const [records] = await getter.perform();
+
+    expect(records.map(({ _id }) => _id)).toStrictEqual([1, 2]);
     expect(await getter.count()).toBe(2);
   });
 

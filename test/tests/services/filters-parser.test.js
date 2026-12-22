@@ -462,6 +462,18 @@ describe('service > filters-parser', () => {
       });
     });
 
+    describe('on an aggregation without conditions', () => {
+      it('should leave an "and" unchanged', async () => {
+        expect.assertions(1);
+        expect(await defaultParser.formatAggregation('and', [])).toStrictEqual({ $and: [] });
+      });
+
+      it('should turn an "or" into a condition matching nothing', async () => {
+        expect.assertions(1);
+        expect(await defaultParser.formatAggregation('or', [])).toStrictEqual({ _id: { $in: [] } });
+      });
+    });
+
     describe('on empty condition', () => {
       it('should throw an error', async () => {
         expect.assertions(3);
