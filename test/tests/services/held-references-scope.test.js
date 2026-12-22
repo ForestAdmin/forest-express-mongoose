@@ -48,7 +48,7 @@ describe('service > scope of the references a record holds in lists and embedded
       meta: { owner: ref, note: String, pals: [ref] },
       sub: new mongoose.Schema({ owner: ref, note: String }, { _id: false }),
       lines: [{ owner: ref, quantity: Number }],
-      steps: [new mongoose.Schema({ owner: ref, label: String }, { _id: false })],
+      steps: [new mongoose.Schema({ owner: ref, label: String, quantity: Number }, { _id: false })],
       byRole: { type: Map, of: ref },
       tree: treeSchema,
       codes: { best: { type: String, ref: 'HrCode' }, all: [{ type: String, ref: 'HrCode' }] },
@@ -665,31 +665,29 @@ describe('service > scope of the references a record holds in lists and embedded
       expect((await stored()).meta).toStrictEqual({ note: 'n', owner: BOB, pals: [BOB] });
     });
 
-    it('follows edited elements that have no id', async () => {
-      expect.assertions(3);
-      const owners = async (steps) => {
-        await save({ steps });
-        return (await stored()).steps.map(({ label, owner }) => [label, owner]);
-      };
-      const [first, second] = json(await getAlice()).steps;
-      const edited = { ...first, label: 'edited' };
-
-      expect(await owners([edited, second])).toStrictEqual([['edited', BOB], ['b', CAROL]]);
-      expect(await owners([edited, second, { label: 'new' }]))
-        .toStrictEqual([['edited', BOB], ['b', CAROL], ['new', undefined]]);
-      expect(await owners([second, { label: 'new', owner: null }]))
-        .toStrictEqual([['b', CAROL], ['new', null]]);
-    });
-
-    it('does not give the hidden key of a removed element to one unlike it', async () => {
+    it.each([
+      ['edited in place', ([first, second]) => [{ ...first, label: 'edited' }, second],
+        [['edited', BOB], ['b', CAROL]]],
+      ['edited beside an added one', ([first, second]) => [
+        { ...first, label: 'edited' }, second, { label: 'new' },
+      ], [['edited', BOB], ['b', CAROL], ['new', undefined]]],
+      ['removed beside an added one', ([, second]) => [second, { label: 'new', owner: null }],
+        [['b', CAROL], ['new', null]]],
+      ['replaced by one unlike it', ([, second]) => [
+        { label: 'new', quantity: 9, owner: null }, second,
+      ], [['new', null], ['b', CAROL]]],
+    ])('follows elements that have no id: %s', async (_change, change, expected) => {
       expect.assertions(1);
       await Client.updateOne({ _id: ALICE }, {
-        events: [{ kind: 'Owned', label: 'a', owner: BOB }],
+        steps: [
+          { label: 'a', quantity: 1, owner: BOB }, { label: 'b', quantity: 2, owner: CAROL },
+        ],
       });
 
-      await save({ events: [{ kind: 'Coded', label: 'new', target: 'xyz' }] });
+      await save({ steps: change(json(await getAlice()).steps) });
 
-      expect((await stored()).events).toStrictEqual([{ kind: 'Coded', label: 'new', target: 'xyz' }]);
+      expect((await stored()).steps.map(({ label, owner }) => [label, owner]))
+        .toStrictEqual(expected);
     });
 
     it('follows every edited element of a long list without ids', async () => {
