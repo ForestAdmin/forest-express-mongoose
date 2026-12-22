@@ -30,6 +30,7 @@ export async function visibleRelatedKeys(field, user, timezone, options, amongKe
 
 // The keys that are those of a record, among the ones given. All of them when that cannot be read.
 async function existingRelatedKeys(field, options, keys) {
+  if (!utils.getReferenceModel(options, field.reference)) return keys;
   try {
     return await FiltersParser.relatedKeysAmong(field, {}, keys, options);
   } catch {
