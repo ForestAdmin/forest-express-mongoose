@@ -8,7 +8,7 @@ import { isObjectId } from '../utils/object-id';
 import {
   copyObject, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
-import { heldReferences, listsBefore, referencesInValue } from '../utils/held-references';
+import { heldReferences, listsAlong, referencesInValue } from '../utils/held-references';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
 
@@ -25,6 +25,15 @@ export async function visibleRelatedKeys(field, user, timezone, options, amongKe
   } catch (error) {
     Interface.logger.warn(warningFor(utils.getReferenceCollectionName(field.reference), error));
     return [];
+  }
+}
+
+// The keys that are those of a record, among the ones given. All of them when that cannot be read.
+async function existingRelatedKeys(field, options, keys) {
+  try {
+    return await FiltersParser.relatedKeysAmong(field, {}, keys, options);
+  } catch {
+    return keys;
   }
 }
 
@@ -128,7 +137,7 @@ const isBinary = (value) => Buffer.isBuffer(value) || value?._bsontype === 'Bina
 
 // Keys compare once written out, whatever values they hold: an object key, a binary key and any
 // other key never read alike.
-function textOf(key) {
+export function textOf(key) {
   if (_.isPlainObject(key)) return `object:${inspect(key, WHOLE)}`;
   if (isBinary(key)) {
     const bytes = Buffer.isBuffer(key) ? key : key.buffer.subarray(0, key.position);
@@ -219,6 +228,7 @@ async function redactLoadedRecords(
     find ? find(record) : heldReferences(model, schemaOfModel(model), record)
   ).map((place) => ({ ...place, record })));
 
+  const hiddenAt = new Map();
   await Promise.all(Object.entries(_.groupBy(held, 'reference')).map(async ([reference, places]) => {
     const referencedKey = utils.getReferenceField(reference);
     const relatedModel = utils.getReferenceModel(opts, reference);
@@ -234,30 +244,43 @@ async function redactLoadedRecords(
     const keys = _.uniqBy(loaded.map(keyIn).filter((key) => !_.isNil(key)), textOf);
     const visibleKeys = await visibleRelatedKeys({ reference }, user, timezone, opts, keys);
     const visible = visibleKeys && new Set(visibleKeys.map(textOf));
-    const isHidden = (value) => Boolean(visible) && isLoaded(value)
-      && (isWithoutKey(value) || !visible.has(textOf(keyIn(value))));
+    // A key several collections may hold is hidden when it is that of a hidden record of one.
+    const existing = visible && places.some(({ isShared }) => isShared)
+      ? new Set((await existingRelatedKeys({ reference }, opts, keys)).map(textOf)) : null;
+    const isHidden = (value, isShared) => Boolean(visible) && isLoaded(value)
+      && (isWithoutKey(value) || (!visible.has(textOf(keyIn(value)))
+        && (!isShared || existing.has(textOf(keyIn(value))))));
     if (visible && loaded.some(isWithoutKey)) {
       Interface.logger.warn(warningFor(
         utils.getReferenceCollectionName(reference),
         new Error(`loaded without their ${referencedKey}`),
       ));
     }
-    places.filter(({ values }) => values.some(isHidden))
-      .forEach(({
-        record, path, isList, values,
-      }) => hide(record, path, isList ? _.reject(values, isHidden) : null));
+    places.forEach((place) => place.values.forEach((value, index) => {
+      if (!isHidden(value, place.isShared)) return;
+      if (!hiddenAt.has(place.record)) hiddenAt.set(place.record, new Map());
+      const paths = hiddenAt.get(place.record);
+      if (!paths.has(place.path)) paths.set(place.path, { ...place, indexes: new Set() });
+      paths.get(place.path).indexes.add(index);
+    }));
 
     if (!depth) return;
     // A related record served is a record too: the keys it holds follow their own collection's
     // scope.
-    const joined = loaded.filter((value) => isRelatedRecord(value) && !isHidden(value)
+    const joined = loaded.filter((value) => isRelatedRecord(value) && !isHidden(value, false)
       && !isObjectKey(value, referencedKey, objectKeys));
     if (!joined.length || !relatedModel) return;
     await redactLoadedRecords(
       relatedModel, joined, user, timezone, { depth: depth - 1, hide, seen },
     );
   }));
+  hiddenAt.forEach((paths, record) => paths.forEach(({ isList, values, indexes }, path) => {
+    hide(record, path, isList ? values.filter((_value, index) => !indexes.has(index)) : null);
+  }));
 }
+
+// What a slice adds up to, a sum of decimals being an object.
+const amountOf = ({ value }) => Number(String(value ?? 0));
 
 // Applies to each value of a label, which holds a list for every list its path goes through.
 const eachValue = (label, lists, visit) => (lists && Array.isArray(label)
@@ -271,7 +294,7 @@ const eachValue = (label, lists, visit) => (lists && Array.isArray(label)
  */
 export async function redactSlices(model, path, lists, slices, user, timezone) {
   if (!model) return slices;
-  const depth = lists + listsBefore(model, path);
+  const depth = lists + listsAlong(model, path).filter((list) => list !== path).length;
   const holders = [];
   slices.forEach(({ key }) => eachValue(key, depth, (value) => { holders.push({ value }); }));
   const redacted = new Set();
@@ -296,8 +319,9 @@ export async function redactSlices(model, path, lists, slices, user, timezone) {
     value,
   }));
   const merged = Object.values(_.groupBy(labelled, ({ key }) => JSON.stringify(key ?? null)))
-    .map((same) => ({ key: same[0].key, value: _.sumBy(same, 'value') }));
-  return _.orderBy(merged, 'value', 'desc');
+    .map((same) => (same.length === 1 ? same[0]
+      : { key: same[0].key, value: _.sumBy(same, amountOf) }));
+  return _.orderBy(merged, amountOf, 'desc');
 }
 
 /**

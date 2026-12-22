@@ -673,9 +673,12 @@ describe('service > scope of the references a record holds in lists and embedded
       ], [['edited', BOB], ['b', CAROL], ['new', undefined]]],
       ['removed beside an added one', ([, second]) => [second, { label: 'new', owner: null }],
         [['b', CAROL], ['new', null]]],
-      ['replaced by one unlike it', ([, second]) => [
-        { label: 'new', quantity: 9, owner: null }, second,
-      ], [['new', null], ['b', CAROL]]],
+      ['removed before one unlike it is added', ([, second]) => [
+        second, { label: 'new', quantity: 9, owner: null },
+      ], [['b', CAROL], ['new', null]]],
+      ['edited in every field', ([first, second]) => [
+        { ...first, label: 'edited', quantity: 9 }, second,
+      ], [['edited', BOB], ['b', CAROL]]],
     ])('follows elements that have no id: %s', async (_change, change, expected) => {
       expect.assertions(1);
       await Client.updateOne({ _id: ALICE }, {

@@ -1,0 +1,318 @@
+import mongoose from 'mongoose';
+import Interface from 'forest-express';
+import mongooseConnect from '../../utils/mongoose-connect';
+import getSchema from '../../../src/adapters/mongoose';
+import Flattener from '../../../src/services/flattener';
+import ResourcesGetter from '../../../src/services/resources-getter';
+import ResourceUpdater from '../../../src/services/resource-updater';
+import PieStatGetter from '../../../src/services/pie-stat-getter';
+
+const user = { renderingId: 1, id: 7 };
+const timezone = 'Europe/Paris';
+const [ALICE, BOB, CAROL, DAVE, EVE, LINE] = [1, 2, 3, 4, 5, 6]
+  .map((digit) => `61224d776a326fb40f00000${digit}`);
+const json = (value) => JSON.parse(JSON.stringify(value));
+
+// Bob, Eve, the code `abc` and the number 1 are out of scope. Tags have no scope.
+describe('service > scope of the references held by nested objects and several kinds of objects', () => {
+  let Client;
+  let Order;
+  let Flat;
+  let scopes;
+
+  // eslint-disable-next-line jest/no-hooks
+  beforeAll(async () => {
+    await mongooseConnect();
+    const { Schema } = mongoose;
+    const ref = { type: 'ObjectId', ref: 'ErClient' };
+    const code = { type: String, ref: 'ErCode' };
+    const withoutId = { _id: false };
+    const event = new Schema({ label: String }, { discriminatorKey: 'kind', _id: false });
+    Client = mongoose.model('ErClient', new Schema({
+      name: String,
+      country: String,
+      age: { type: Number, min: 18 },
+      friends: [ref],
+      numbers: [{ type: Number, ref: 'ErNumber' }],
+      pairs: [{ type: Schema.Types.Mixed, ref: 'ErPair' }],
+      steps: [new Schema({ owner: ref, label: String }, withoutId)],
+      lines: [{
+        owner: ref,
+        quantity: Number,
+        day: { type: Date, ref: 'ErDay' },
+        extra: { owner: ref, code },
+        members: [new Schema({ owner: ref }, withoutId)],
+      }],
+      sub: new Schema({ extra: { owner: ref, code } }, withoutId),
+      events: [event],
+    }), 'er_clients');
+    const events = Client.schema.path('events');
+    Object.entries({
+      Tagged: { target: { type: String, ref: 'ErTag' } },
+      Owned: { target: ref, extra: { code } },
+      Scored: { score: { type: Number, ref: 'ErNumber' } },
+      Ranked: { score: { type: Number, ref: 'ErRank' } },
+      Lost: { place: { type: 'ObjectId', ref: 'ErMissing' } },
+      Found: { place: ref },
+    }).forEach(([kind, fields]) => events.discriminator(kind, new Schema(fields, withoutId)));
+    mongoose.model('ErCode', new Schema({ _id: String, open: Boolean }), 'er_codes');
+    mongoose.model('ErTag', new Schema({ _id: String }), 'er_tags');
+    mongoose.model('ErNumber', new Schema({ _id: Number, open: Boolean }), 'er_numbers');
+    mongoose.model('ErRank', new Schema({ _id: Number }), 'er_ranks');
+    mongoose.model('ErDay', new Schema({ _id: Date, open: Boolean }), 'er_days');
+    mongoose.model('ErPair', new Schema({ _id: Schema.Types.Mixed, open: Boolean }), 'er_pairs');
+    Order = mongoose.model('ErOrder', new Schema({
+      buyer: ref, amount: Schema.Types.Decimal128,
+    }), 'er_orders');
+    Flat = mongoose.model('ErFlat', new Schema({
+      details: { pals: [ref], note: String },
+    }), 'er_flats');
+
+    const options = { Mongoose: mongoose, connections: { mongoose } };
+    const schemas = await Promise.all(Object.values(mongoose.models)
+      .map((model) => getSchema(model, options)));
+    Interface.Schemas = { schemas: Object.fromEntries(schemas.map((one) => [one.name, one])) };
+    new Flattener(Interface.Schemas.schemas.ErFlat, ['details'], Flat, options).flattenFields();
+  });
+
+  // eslint-disable-next-line jest/no-hooks
+  afterAll(() => mongoose.connection.close());
+
+  // eslint-disable-next-line jest/no-hooks
+  beforeEach(async () => {
+    await Promise.all(Object.values(mongoose.models).map((model) => model.deleteMany({})));
+    await Client.create([
+      { _id: ALICE, name: 'Alice', country: 'FR' },
+      { _id: BOB, name: 'Bob', country: 'DE' },
+      { _id: CAROL, name: 'Carol', country: 'FR' },
+      { _id: DAVE, name: 'Dave', country: 'FR' },
+      { _id: EVE, name: 'Eve', country: 'DE' },
+    ]);
+    await mongoose.model('ErCode').create([{ _id: 'abc', open: false }, { _id: 'xyz', open: true }]);
+    await mongoose.model('ErNumber').create([{ _id: 1, open: false }, { _id: 2, open: true }]);
+    await mongoose.model('ErRank').create([{ _id: 1 }, { _id: 3 }]);
+    await mongoose.model('ErPair').create([
+      { _id: { a: 1 }, open: false }, { _id: { a: 2 }, open: true },
+    ]);
+
+    const open = { field: 'open', operator: 'equal', value: true };
+    scopes = {
+      ErClient: { field: 'country', operator: 'equal', value: 'FR' },
+      ErCode: open,
+      ErNumber: open,
+      ErPair: open,
+      ErDay: open,
+    };
+    jest.spyOn(Interface.scopeManager, 'getScopeForUser')
+      .mockImplementation(async (_user, name) => scopes[name] ?? null);
+    jest.spyOn(Interface.scopeManager, 'scopeAppliesToRelatedRecords')
+      .mockImplementation(async (_user, name) => name in scopes);
+  });
+
+  const setAlice = (values) => Client.updateOne({ _id: ALICE }, values);
+  const save = (values) => new ResourceUpdater(
+    Client, { timezone, recordId: ALICE }, values, user,
+  ).perform();
+  const refusal = async (values) => {
+    const { name, message } = await save(values).catch((error) => error);
+    return `${name}: ${message}`;
+  };
+  const storedAt = async (name) => json((await Client.findById(ALICE).lean())[name]);
+  const count = (field, operator, value) => new ResourcesGetter(Client, null, {
+    timezone, filters: JSON.stringify({ field, operator, value }),
+  }, user).count();
+  const slices = async (groupByFieldName, values = { aggregator: 'Count' }) => json((
+    await new PieStatGetter(Order, { timezone, groupByFieldName, ...values }, null, user).perform()
+  ).value);
+
+  describe('when saving', () => {
+    it('leaves a flattened list that is not sent as stored', async () => {
+      expect.assertions(1);
+      const { _id } = await Flat.create({ details: { pals: [BOB, CAROL], note: 'n' } });
+
+      await new ResourceUpdater(
+        Flat, { timezone, recordId: String(_id) }, { details: { note: 'edited' } }, user,
+      ).perform();
+
+      expect(json((await Flat.findById(_id).lean()).details))
+        .toStrictEqual({ pals: [BOB, CAROL], note: 'edited' });
+    });
+
+    it.each([
+      ['a visible one removed before an edited one',
+        [{ label: 'a', owner: CAROL }, { label: 'b', owner: BOB }],
+        [{ label: 'edited', owner: null }], [['edited', BOB]]],
+      ['one added before an edited one',
+        [{ label: 'b', owner: BOB }],
+        [{ label: 'new' }, { label: 'edited', owner: null }], [['new', undefined], ['edited', BOB]]],
+      ['one removed before another with the same text',
+        [{ label: 'a', owner: BOB }, { label: 'a' }], [{ label: 'a' }], [['a', undefined]]],
+      ['one removed before an edited one that nothing tells from it',
+        [{ label: 'a', owner: EVE }, { label: 'b', owner: BOB }],
+        [{ label: 'edited', owner: null }], [['edited', null]]],
+    ])('follows elements holding a single text: %s', async (_name, steps, sent, expected) => {
+      expect.assertions(1);
+      await setAlice({ steps });
+
+      await save({ steps: sent });
+
+      expect((await storedAt('steps')).map(({ label, owner }) => [label, owner]))
+        .toStrictEqual(expected);
+    });
+
+    it('keeps the hidden key on the first of two elements sent with the same id', async () => {
+      expect.assertions(1);
+      await setAlice({ lines: [{ _id: LINE, owner: BOB, quantity: 1 }] });
+
+      await save({
+        lines: [{ _id: LINE, owner: null, quantity: 1 }, { _id: LINE, owner: null, quantity: 5 }],
+      });
+
+      expect((await storedAt('lines')).map(({ owner }) => owner)).toStrictEqual([BOB, null]);
+    });
+
+    it('keeps the hidden keys of a list of keys that are objects', async () => {
+      expect.assertions(1);
+      await setAlice({ pairs: [{ a: 1 }, { a: 2 }] });
+
+      await save({ pairs: [{ a: 2 }] });
+
+      expect(await storedAt('pairs')).toStrictEqual([{ a: 1 }, { a: 2 }]);
+    });
+
+    it('answers a refused value without what was put back beside it', async () => {
+      expect.assertions(2);
+      await setAlice({
+        lines: [{
+          _id: LINE, quantity: 1, day: new Date(1e12), members: [{ owner: BOB }],
+        }],
+      });
+      const expected = 'CastError: The value of "lines" is not valid.';
+
+      expect(await refusal({ lines: [{ _id: LINE, quantity: 'zz' }] })).toBe(expected);
+      expect(await refusal({
+        lines: [{
+          _id: LINE, quantity: 'zz', day: null, members: [{ owner: null }],
+        }],
+      })).toBe(expected);
+    });
+
+    it('explains the refusal of a value sent beside a list holding a hidden key', async () => {
+      expect.assertions(1);
+      await setAlice({ numbers: [1, 2] });
+
+      expect(await refusal({ numbers: [2], age: 10 }))
+        .toContain('Path `age` (10) is less than minimum allowed value (18)');
+    });
+  });
+
+  describe('when filtering', () => {
+    it.each([['lines:extra'], ['sub:extra'], ['events:extra']])('matches no row by the whole of %s', async (field) => {
+      expect.assertions(2);
+      await Client.collection.updateOne({ name: 'Alice' }, {
+        $set: {
+          lines: [{ extra: { code: 'abc' } }],
+          sub: { extra: { code: 'abc' } },
+          events: [{ kind: 'Owned', extra: { code: 'abc' } }],
+        },
+      });
+
+      expect(await count(field, 'equal', { code: 'abc' })).toBe(0);
+
+      scopes = {};
+
+      expect(await count(field, 'equal', { code: 'abc' })).toBe(1);
+    });
+
+    it('matches a key several collections may hold unless one of them hides it', async () => {
+      expect.assertions(3);
+      await setAlice({ events: [{ kind: 'Scored', score: 1 }] });
+
+      expect(await count('events:score', 'equal', 1)).toBe(0);
+
+      await setAlice({ events: [{ kind: 'Ranked', score: 3 }] });
+
+      expect(await count('events:score', 'equal', 3)).toBe(1);
+      expect(await count('events:score', 'present', null)).toBe(1);
+    });
+
+    it.each([
+      ['Tagged', 'deleted', 1],
+      ['Owned', CAROL, 1],
+      ['Owned', BOB, 0],
+    ])('reads the keys of each kind at a path they share: %s %s', async (kind, target, expected) => {
+      expect.assertions(2);
+      await setAlice({ events: [{ kind, target }] });
+
+      expect(await count('events:target', 'equal', target)).toBe(expected);
+      expect(await count('events:target', 'present', null)).toBe(expected);
+    });
+
+    it('answers on a path one kind of which refers to a collection not loaded', async () => {
+      expect.assertions(1);
+      await setAlice({ events: [{ kind: 'Found', place: CAROL }] });
+
+      expect(await count('events:place', 'equal', CAROL)).toBe(1);
+    });
+
+    it.each([
+      [[BOB], [], 1, 0],
+      [[CAROL], [], 0, 1],
+      [[BOB, CAROL], [CAROL], 1, 0],
+      [[CAROL, DAVE], [CAROL], 0, 1],
+    ])('compares the list %j with %j as the user sees it', async (friends, value, equal, different) => {
+      expect.assertions(2);
+      await Client.updateMany({ _id: { $ne: ALICE } }, { friends: null });
+      await setAlice({ friends });
+
+      expect(await count('friends', 'equal', value)).toBe(equal);
+      // Carol and Dave have no list.
+      expect(await count('friends', 'not_equal', value)).toBe(different + 2);
+    });
+  });
+
+  describe('when grouping a pie chart', () => {
+    // eslint-disable-next-line jest/no-hooks
+    beforeEach(() => Order.create({ buyer: ALICE, amount: '1.5' }));
+
+    it.each([
+      ['buyer:lines.extra', [{ owner: null, code: null }]],
+      ['buyer:lines.extra.owner', []],
+      ['buyer:sub.extra', { owner: null }],
+      ['buyer:sub.extra.owner', null],
+      ['buyer:events.target', [CAROL]],
+    ])('leaves hidden keys out of %s', async (field, key) => {
+      expect.assertions(1);
+      await setAlice({
+        lines: [{ extra: { owner: BOB, code: 'abc' } }],
+        sub: { extra: { owner: BOB } },
+        events: [{ kind: 'Owned', target: BOB }, { kind: 'Owned', target: CAROL }],
+      });
+
+      expect(await slices(field)).toStrictEqual([{ key, value: 1 }]);
+    });
+
+    it('adds the decimals of the slices left with the same label', async () => {
+      expect.assertions(1);
+      await Order.create({ buyer: CAROL, amount: '2.5' });
+      await setAlice({ friends: [BOB, DAVE] });
+      await Client.updateOne({ _id: CAROL }, { friends: [DAVE] });
+
+      expect(await slices('buyer:friends', { aggregator: 'Sum', aggregateFieldName: 'amount' }))
+        .toStrictEqual([{ key: [DAVE], value: 4 }]);
+    });
+  });
+
+  it('leaves out a hidden key of an object whose kind is no longer declared', async () => {
+    expect.assertions(1);
+    await Client.collection.updateOne({ name: 'Alice' }, {
+      $set: { events: [{ kind: 'Removed', target: new mongoose.Types.ObjectId(BOB) }] },
+    });
+
+    const [[alice]] = await new ResourcesGetter(Client, null, {
+      timezone, fields: { ErClient: '_id,name,events' }, page: { number: 1, size: 15 }, sort: 'name',
+    }, user).perform();
+
+    expect(json(alice.events)).toStrictEqual([{ kind: 'Removed', target: null }]);
+  });
+});
