@@ -36,6 +36,10 @@ describe('service > scope of the references a record holds in lists and embedded
     const treeSchema = new mongoose.Schema({ owner: ref }, { _id: false });
     treeSchema.add({ children: [treeSchema] });
 
+    const eventSchema = new mongoose.Schema({ label: String }, { discriminatorKey: 'kind', _id: false });
+    const taggedSchema = new mongoose.Schema({ label: String }, { _id: false });
+    taggedSchema.add({ code: { type: String, ref: 'HrCode' }, rank: { type: Number, ref: 'HrRank' } });
+
     Client = mongoose.model('HrClient', new mongoose.Schema({
       name: String,
       country: String,
@@ -47,8 +51,16 @@ describe('service > scope of the references a record holds in lists and embedded
       byRole: { type: Map, of: ref },
       tree: treeSchema,
       codes: { best: { type: String, ref: 'HrCode' }, all: [{ type: String, ref: 'HrCode' }] },
+      posts: { type: Map, of: new mongoose.Schema({ owner: ref, room: String }, { _id: false }) },
+      box: { owner: ref },
+      events: [eventSchema],
+      tagged: [taggedSchema],
     }), 'hr_clients');
+    const clientEvents = Client.schema.path('events');
+    clientEvents.discriminator('Coded', new mongoose.Schema({ target: { type: String, ref: 'HrCode' } }, { _id: false }));
+    clientEvents.discriminator('Owned', new mongoose.Schema({ target: ref, owner: ref }, { _id: false }));
     const Code = mongoose.model('HrCode', new mongoose.Schema({ _id: String, open: Boolean }), 'hr_codes');
+    mongoose.model('HrRank', new mongoose.Schema({ _id: Number, open: Boolean }), 'hr_ranks');
     Order = mongoose.model('HrOrder', new mongoose.Schema({
       amount: Number, buyer: ref, details: { payer: ref, note: String },
     }), 'hr_orders');
@@ -89,6 +101,14 @@ describe('service > scope of the references a record holds in lists and embedded
         byRole: { boss: BOB, peer: CAROL },
         tree: { owner: CAROL, children: [{ owner: CAROL, children: [{ owner: BOB }] }] },
         codes: { best: 'abc', all: ['abc', 'xyz'] },
+        posts: { desk: { owner: BOB, room: 'a' } },
+        events: [
+          { kind: 'Coded', label: 'a', target: 'xyz' },
+          {
+            kind: 'Owned', label: 'b', target: BOB, owner: BOB,
+          },
+        ],
+        tagged: [{ label: 'a', code: 'abc', rank: 41 }],
       },
       { _id: BOB, name: 'Bob', country: 'DE' },
       {
@@ -99,6 +119,8 @@ describe('service > scope of the references a record holds in lists and embedded
         meta: { owner: DAVE, pals: [DAVE] },
         lines: [{ _id: LINE_1, owner: DAVE, quantity: 1 }],
         codes: { best: 'xyz', all: ['xyz'] },
+        box: { owner: DAVE },
+        events: [{ kind: 'Owned', label: 'c', owner: DAVE }],
       },
       { _id: DAVE, name: 'Dave', country: 'FR' },
     ]);
@@ -125,7 +147,7 @@ describe('service > scope of the references a record holds in lists and embedded
   };
   const getAlice = () => new ResourceGetter(Client, { timezone, recordId: ALICE }, user).perform();
 
-  // What Alice's embedded references hold once served to the user, in nine assertions.
+  // What Alice's embedded references hold once served to the user, in eleven assertions.
   const expectAliceServed = (served) => {
     const alice = json(served);
     expect(alice.meta).toStrictEqual({ owner: null, note: 'n', pals: [CAROL] });
@@ -138,12 +160,19 @@ describe('service > scope of the references a record holds in lists and embedded
     expect(alice.tree.children[0].owner).toBe(CAROL);
     expect(alice.tree.children[0].children[0].owner).toBeNull();
     expect(alice.codes).toStrictEqual({ best: null, all: ['xyz'] });
+    expect(alice.posts).toStrictEqual({ desk: { owner: null, room: 'a' } });
+    expect(alice.events).toStrictEqual([
+      { kind: 'Coded', label: 'a', target: 'xyz' },
+      {
+        kind: 'Owned', label: 'b', target: null, owner: null,
+      },
+    ]);
     expect(JSON.stringify(alice)).not.toContain(BOB);
   };
 
   describe('when serving records', () => {
     it('leaves out the keys a related record holds in lists and embedded objects', async () => {
-      expect.assertions(10);
+      expect.assertions(12);
 
       const [order] = await list(Order, { fields: { HrOrder: '_id,buyer' } });
 
@@ -152,7 +181,7 @@ describe('service > scope of the references a record holds in lists and embedded
     });
 
     it('leaves out the keys the listed record holds in lists and embedded objects', async () => {
-      expect.assertions(10);
+      expect.assertions(12);
 
       const [alice] = await list(Client, { sort: 'name' });
 
@@ -161,7 +190,7 @@ describe('service > scope of the references a record holds in lists and embedded
     });
 
     it('leaves out the hidden records and keys of a record read by id', async () => {
-      expect.assertions(10);
+      expect.assertions(12);
 
       const alice = await getAlice();
 
@@ -170,13 +199,24 @@ describe('service > scope of the references a record holds in lists and embedded
     });
 
     it('leaves them out of the documents of a has-many relation', async () => {
-      expect.assertions(10);
+      expect.assertions(12);
 
       const params = { recordId: SHOP, associationName: 'clients', timezone };
       const [[alice]] = await new HasManyGetter(Shop, Client, null, params, user).perform();
 
       expect(alice.friends.map(({ name }) => name)).toStrictEqual(['Carol']);
       expectAliceServed(alice);
+    });
+
+    it('serves a list holding null among its objects', async () => {
+      expect.assertions(1);
+      await Client.collection.updateOne(
+        { _id: new ObjectId(ALICE) }, { $set: { lines: [null, { owner: new ObjectId(BOB) }] } },
+      );
+
+      const [alice] = await list(Client, { sort: 'name' });
+
+      expect(json(alice.lines)).toStrictEqual([null, { owner: null }]);
     });
 
     it('serves the keys as stored when no scope applies to related records', async () => {
@@ -211,7 +251,7 @@ describe('service > scope of the references a record holds in lists and embedded
       ['a plain record', () => Client.findById(ALICE).lean()],
       ['a document', () => Client.findById(ALICE)],
     ])('leaves the keys out of a copy of %s and the record as it was', async (_name, read) => {
-      expect.assertions(11);
+      expect.assertions(13);
       const record = await read();
       const before = json(record);
 
@@ -238,6 +278,46 @@ describe('service > scope of the references a record holds in lists and embedded
       expect(served.friends[0].friends.map(({ name }) => name)).toStrictEqual(['Dave']);
       expect(JSON.stringify(served)).not.toContain(BOB);
       expect(json(record)).toStrictEqual(before);
+    });
+
+    it('leaves the keys out of the records populated in an embedded object', async () => {
+      expect.assertions(3);
+      await Client.updateOne({ _id: CAROL }, { 'meta.owner': BOB });
+      const record = await Client.findById(ALICE).populate('meta.pals lines.owner');
+      const before = json(record);
+
+      const [served] = await redactCopies(Client, [record], user, { timezone });
+
+      expect(served.meta.pals.map(({ name, meta }) => [name, meta.owner]))
+        .toStrictEqual([['Carol', null]]);
+      expect(JSON.stringify(served)).not.toContain(BOB);
+      expect(json(record)).toStrictEqual(before);
+    });
+
+    it('gives the copy as parent to the records of a list', async () => {
+      expect.assertions(2);
+      const record = await Client.findById(ALICE).populate('friends');
+
+      const [served] = await redactCopies(Client, [record], user, { timezone });
+
+      expect(served.friends[0].$parent() === served).toBe(true);
+      expect(record.friends[1].$parent() === record).toBe(true);
+    });
+
+    it('leaves a map and a list of a document as they were in a plain record holding them', async () => {
+      expect.assertions(3);
+      const { byRole, posts, lines } = await Client.findById(ALICE);
+      const before = json({ byRole, posts, lines });
+
+      const [served] = await redactCopies(
+        Client, [{
+          _id: ALICE, byRole, posts, lines,
+        }], user, { timezone },
+      );
+
+      expect(json(served.byRole)).toStrictEqual({ boss: null, peer: CAROL });
+      expect(json(served.lines[0].owner)).toBeNull();
+      expect(json({ byRole, posts, lines })).toStrictEqual(before);
     });
 
     it('gives back the record itself when every key it holds is visible', async () => {
@@ -355,11 +435,49 @@ describe('service > scope of the references a record holds in lists and embedded
       expect(await count(CAROL)).toBe(1);
     });
 
-    it('matches the stored key when no scope applies to related records', async () => {
+    it('reads as such a list compared with a whole one', async () => {
+      expect.assertions(4);
+
+      expect(await matched('friends', 'equal', [])).toStrictEqual(['Dave']);
+      expect(await matched('friends', 'equal', [DAVE])).toStrictEqual(['Carol']);
+      expect(await matched('friends', 'equal', [BOB, CAROL])).toStrictEqual([]);
+      expect(await matched('friends', 'not_equal', [BOB, CAROL]))
+        .toStrictEqual(['Alice', 'Carol', 'Dave']);
+    });
+
+    it('matches an embedded object as present whatever the only key it holds', async () => {
       expect.assertions(1);
+
+      expect(await matched('box', 'present')).toStrictEqual(['Carol']);
+    });
+
+    it.each([
+      ['present', null, ['Carol']],
+      ['equal', BOB, []],
+      ['equal', DAVE, ['Carol']],
+    ])('reads only visible keys of a kind of embedded object: %s %s', async (operator, value, names) => {
+      expect.assertions(1);
+
+      expect(await matched('events:owner', operator, value)).toStrictEqual(names);
+    });
+
+    it.each([
+      ['friends', 'not_equal', null, ['Alice', 'Carol', 'Dave']],
+      ['friends', 'not', BOB, ['Alice', 'Carol', 'Dave']],
+      ['meta:pals', 'not', CAROL, ['Carol', 'Dave']],
+    ])('reads only visible keys on %s %s %s', async (field, operator, value, names) => {
+      expect.assertions(1);
+
+      expect(await matched(field, operator, value)).toStrictEqual(names);
+    });
+
+    it('matches the stored values when no scope applies to related records', async () => {
+      expect.assertions(2);
       withoutRelatedScopes();
 
       expect(await matched('meta:owner', 'equal', BOB)).toStrictEqual(['Alice']);
+      expect(await matched('codes', 'equal', { best: 'xyz', all: ['xyz'] }))
+        .toStrictEqual(['Carol']);
     });
   });
 
@@ -373,6 +491,20 @@ describe('service > scope of the references a record holds in lists and embedded
       expect(await found(BOB)).toStrictEqual([]);
       expect(await found('abc')).toStrictEqual([]);
       expect(await found('abc', '1')).toStrictEqual([]);
+    });
+
+    it('reads a number key of a list of objects only when every key is visible', async () => {
+      expect.assertions(3);
+      const scoped = Interface.scopeManager.getScopeForUser.getMockImplementation();
+
+      expect(await found('41', '1')).toStrictEqual(['Alice']);
+
+      Interface.scopeManager.getScopeForUser.mockImplementation(async (_user, name) => (
+        name === 'HrRank' ? { field: 'open', operator: 'equal', value: true } : scoped(_user, name)));
+      Interface.scopeManager.scopeAppliesToRelatedRecords.mockResolvedValue(true);
+
+      expect(await found('41', '1')).toStrictEqual([]);
+      expect(await found('Alice', '1')).toStrictEqual(['Alice']);
     });
 
     it('still matches a record by its own id', async () => {
@@ -420,6 +552,46 @@ describe('service > scope of the references a record holds in lists and embedded
     });
   });
 
+  describe('when grouping a pie chart by a value lists lead to', () => {
+    const slices = async (model, groupByFieldName) => json((await new PieStatGetter(
+      model, { timezone, groupByFieldName, aggregator: 'Count' }, null, user,
+    ).perform()).value);
+
+    it.each([
+      ['buyer:meta.owner', [{ key: null, value: 1 }]],
+      ['buyer:lines.owner', [{ key: [CAROL], value: 1 }]],
+      ['buyer:events.owner', [{ key: [], value: 1 }]],
+    ])('leaves hidden keys out of %s', async (field, expected) => {
+      expect.assertions(1);
+
+      expect(await slices(Order, field)).toStrictEqual(expected);
+    });
+
+    it('leaves hidden keys out of the objects and lists the records of a list hold', async () => {
+      expect.assertions(4);
+      await Client.updateOne({ _id: CAROL }, { 'meta.owner': BOB, friends: [BOB, DAVE] });
+
+      const [{ key: objects }] = await slices(Shop, 'clients:meta');
+      expect(objects).toHaveLength(3);
+      expect(objects).toStrictEqual(expect.arrayContaining([
+        { owner: null, note: 'n', pals: [CAROL] }, { pals: [] }, { owner: null, pals: [DAVE] },
+      ]));
+      const [{ key }] = await slices(Shop, 'clients:friends');
+      expect(key.map(String).sort()).toStrictEqual(['', CAROL, DAVE]);
+      expect(JSON.stringify(await slices(Shop, 'clients:lines'))).not.toContain(BOB);
+    });
+
+    it('groups in one slice the labels left the same', async () => {
+      expect.assertions(1);
+      await Client.updateOne({ _id: DAVE }, { friends: [CAROL] });
+
+      const sameLabel = (await slices(Client, 'friends:name'))
+        .filter(({ key }) => key[0] === 'Carol');
+
+      expect(sameLabel).toStrictEqual([{ key: ['Carol'], value: 2 }]);
+    });
+  });
+
   describe('when saving a record served without its hidden keys', () => {
     const save = (changes) => new ResourceUpdater(
       Client, { timezone, recordId: ALICE }, changes, user,
@@ -462,6 +634,148 @@ describe('service > scope of the references a record holds in lists and embedded
       expect(lines.map(({ owner, quantity }) => [owner, quantity]))
         .toStrictEqual([[undefined, 5], [BOB, 1]]);
       expect(steps).toStrictEqual([{ owner: BOB, label: 'a' }]);
+    });
+
+    it('keeps the hidden keys of the lists and objects not sent back', async () => {
+      expect.assertions(2);
+
+      await save({ meta: { note: 'edited' } });
+
+      expect((await stored()).meta).toStrictEqual({ note: 'edited', owner: BOB, pals: [BOB] });
+
+      await save({ meta: { note: 'n', pals: null } });
+
+      expect((await stored()).meta).toStrictEqual({ note: 'n', owner: BOB, pals: [BOB] });
+    });
+
+    it('follows edited elements that have no id', async () => {
+      expect.assertions(3);
+      const owners = async (steps) => {
+        await save({ steps });
+        return (await stored()).steps.map(({ label, owner }) => [label, owner]);
+      };
+      const [first, second] = json(await getAlice()).steps;
+      const edited = { ...first, label: 'edited' };
+
+      expect(await owners([edited, second])).toStrictEqual([['edited', BOB], ['b', CAROL]]);
+      expect(await owners([edited, second, { label: 'new' }]))
+        .toStrictEqual([['edited', BOB], ['b', CAROL], ['new', undefined]]);
+      expect(await owners([second, { label: 'new', owner: null }]))
+        .toStrictEqual([['b', CAROL], ['new', null]]);
+    });
+
+    it('does not give the hidden key of a removed element to one unlike it', async () => {
+      expect.assertions(1);
+      await Client.updateOne({ _id: ALICE }, {
+        events: [{ kind: 'Owned', label: 'a', owner: BOB }],
+      });
+
+      await save({ events: [{ kind: 'Coded', label: 'new', target: 'xyz' }] });
+
+      expect((await stored()).events).toStrictEqual([{ kind: 'Coded', label: 'new', target: 'xyz' }]);
+    });
+
+    it('follows every edited element of a long list without ids', async () => {
+      expect.assertions(1);
+      const steps = Array.from({ length: 2000 }, (_value, index) => ({ label: `l${index}`, owner: BOB }));
+      await Client.updateOne({ _id: ALICE }, { steps });
+
+      await save({ steps: steps.map((_step, index) => ({ label: `e${index}`, owner: null })) });
+
+      expect((await stored()).steps.every(({ owner }) => owner === BOB)).toBe(true);
+    }, 5000);
+
+    it('follows elements sent back without their id', async () => {
+      expect.assertions(1);
+      const [first, second] = json(await getAlice()).lines.map(({ _id, ...line }) => line);
+
+      await save({ lines: [second, first] });
+
+      expect((await stored()).lines.map(({ owner, quantity }) => [owner, quantity]))
+        .toStrictEqual([[CAROL, 2], [BOB, 1]]);
+    });
+
+    it('stores a key once when the scope can no longer be checked', async () => {
+      expect.assertions(1);
+      const { meta } = json(await getAlice());
+      Interface.scopeManager.getScopeForUser.mockImplementation(async (_user, name) => {
+        if (name === 'HrClient' && _user === null) return null;
+        if (name === 'HrCode') return null;
+        throw new Error('no rendering');
+      });
+      jest.spyOn(ResourceUpdater.prototype, '_isAllowed').mockResolvedValue(true);
+
+      await save({ meta });
+
+      expect((await stored()).meta).toStrictEqual({ owner: BOB, note: 'n', pals: [BOB, CAROL] });
+    });
+
+    it('empties a visible key sent empty beside a hidden one', async () => {
+      expect.assertions(1);
+      await Client.updateOne({ _id: ALICE }, { 'meta.owner': DAVE });
+
+      await save({ meta: { owner: null, note: 'n', pals: [] } });
+
+      expect((await stored()).meta).toStrictEqual({ owner: null, note: 'n', pals: [BOB] });
+    });
+
+    it('answers a refused value without the keys put back beside it', async () => {
+      expect.assertions(3);
+      const { meta, lines } = json(await getAlice());
+
+      const refusedList = await save({ friends: ['zz'] }).catch((error) => error);
+      const refusedLine = await save({ lines: [{ ...lines[0], quantity: 'zz' }] })
+        .catch((error) => error);
+      const refusedAlone = await save({ meta: { ...meta, owner: 'zz' } }).catch((error) => error);
+
+      expect([refusedList.name, refusedList.message])
+        .toStrictEqual(['CastError', 'The value of "friends" is not valid.']);
+      expect([refusedLine.name, refusedLine.message])
+        .toStrictEqual(['CastError', 'The value of "lines" is not valid.']);
+      expect(refusedAlone.message).toContain('zz');
+    });
+
+    it('saves a list whole on a collection with a flattened field', async () => {
+      expect.assertions(1);
+      const ref = { type: 'ObjectId', ref: 'HrClient' };
+      const Flat = mongoose.model('HrFlat', new mongoose.Schema({
+        details: { pals: [ref], note: String }, lines: [{ owner: ref, quantity: Number }],
+      }), 'hr_flat');
+      const options = { Mongoose: mongoose, connections: { mongoose } };
+      const schema = await getSchema(Flat, options);
+      Interface.Schemas.schemas.HrFlat = schema;
+      new Flattener(schema, ['details'], Flat, options).flattenFields();
+      await Flat.deleteMany({});
+      const { _id } = await Flat.create({
+        details: { pals: [BOB, CAROL] },
+        lines: [
+          { _id: LINE_1, owner: BOB, quantity: 1 }, { _id: LINE_2, owner: CAROL, quantity: 2 },
+        ],
+      });
+
+      await new ResourceUpdater(Flat, { timezone, recordId: String(_id) }, {
+        lines: [
+          { quantity: 7 },
+          { _id: LINE_1, owner: null, quantity: 1 },
+          { _id: LINE_2, owner: CAROL, quantity: 2 },
+        ],
+      }, user).perform();
+
+      const { lines } = json(await Flat.findById(_id).lean());
+      expect(lines.map((line) => [line.owner, line.quantity]))
+        .toStrictEqual([[undefined, 7], [BOB, 1], [CAROL, 2]]);
+    });
+
+    it('filters a flattened list as any other', async () => {
+      expect.assertions(2);
+      const Flat = mongoose.model('HrFlat');
+      const count = (value) => new ResourcesGetter(Flat, null, {
+        timezone,
+        filters: JSON.stringify({ field: 'details@@@pals', operator: 'not_equal', value }),
+      }, user).count();
+
+      expect(await count(BOB)).toBe(1);
+      expect(await count(CAROL)).toBe(0);
     });
 
     it('saves the keys the user sets and removes', async () => {

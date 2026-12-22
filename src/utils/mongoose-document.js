@@ -102,6 +102,10 @@ function heldByCopy(held, path, document, copy, copies, type = schemaOf(document
     linkToArray(array, copy);
     return array;
   }
+  // Records populated in a list of references.
+  if (Array.isArray(held) && held.some((value) => value?.$__?.parent)) {
+    return Array.from(held, (value) => heldByCopy(value, path, document, copy, copies, type));
+  }
   if (held instanceof Map && held.$__schemaType) {
     const map = new held.constructor({}, path, copy, held.$__schemaType);
     // Not the map's own `set`, which would cast the value and mark the copy as modified.
@@ -146,11 +150,20 @@ function hidesNull(holder, name) {
   }
 }
 
+function copyMap(map) {
+  if (!map.$__schemaType) return new Map(map);
+  const copy = new map.constructor({}, map.$__path, map.$__parent, map.$__schemaType);
+  Map.prototype.forEach.call(map, (value, key) => Map.prototype.set.call(copy, key, value));
+  return copy;
+}
+
 // What a copy holds on the way to a path written on it. The copy of a document already has lists of
-// subdocuments and maps of its own.
-function copyHeld(held) {
-  if (held instanceof Map) return held.$__schemaType ? held : new Map(held);
-  if (Array.isArray(held)) return isArrayOfSubdocuments(held) ? held : Array.from(held);
+// subdocuments and maps of its own, that of a plain record shares them with it.
+function copyHeld(held, isInDocument) {
+  if (held instanceof Map) return isInDocument && held.$__schemaType ? held : copyMap(held);
+  if (Array.isArray(held)) {
+    return isInDocument && isArrayOfSubdocuments(held) ? held : Array.from(held);
+  }
   const copy = copyObject(held);
   // Mongoose keeps the parent of an element of a list under a symbol, which is not copied.
   if (held.$__parent) linksTo(held, held.$__parent).forEach((key) => setOwn(copy, key, held[key]));
@@ -165,13 +178,15 @@ function copyHeld(held) {
 export function writeOnCopy(copy, path, value) {
   const names = namesOf(copy, path);
   let holder = copy;
+  let isInDocument = false;
   names.forEach((name, index) => {
     // A populated reference is also remembered by its key.
     if (holder.$__?.populated) {
       delete holder.$__.populated[names.slice(index).join('.')];
     }
+    isInDocument = isInDocument || valuesOf(holder) !== holder;
     const isLast = index === names.length - 1;
-    const held = isLast ? value : copyHeld(childOf(holder, name));
+    const held = isLast ? value : copyHeld(childOf(holder, name), isInDocument);
     if (holder instanceof Map) setChild(holder, name, held);
     else setOwn(valuesOf(holder), name, held);
 

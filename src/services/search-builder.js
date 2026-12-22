@@ -24,7 +24,11 @@ function SearchBuilder(model, opts, params, searchFields, user) {
       ...schema.fields.map(({ field, reference }) => (
         [Flattener.unflattenFieldName(field), reference])),
       // Those of embedded objects, which are no field of their own.
-      ...Object.entries(model.schema.paths).map(([path, type]) => [path, referenceOf(type)]),
+      ...Object.entries(model.schema.paths).flatMap(([path, type]) => [
+        [path, referenceOf(type)],
+        ...Object.entries(type.schema?.paths ?? {})
+          .map(([name, held]) => [`${path}.${name}`, referenceOf(held)]),
+      ]),
     ].filter(([, reference]) => reference);
     const hiding = await Promise.all(_.uniq(references.map(([, reference]) => reference))
       .map(async (reference) => (
@@ -87,11 +91,11 @@ function SearchBuilder(model, opts, params, searchFields, user) {
             field.type[0].fields.forEach((subField) => {
               const query = {};
               if (subField.type === 'String'
-                && !value.schema.obj[subField.field]?.ref) {
+                && !referenceOf(value.schema.path(subField.field))) {
                 query[subField.field] = searchRegexp;
                 elemMatch.$elemMatch.$or.push(query);
               } else if (subField.type === 'Number'
-                && !value.schema.obj[subField.field]?.ref) {
+                && !referencesHidingRecords.has(`${key}.${subField.field}`)) {
                 const searchNumber = Number(params.search);
                 if (!Number.isNaN(searchNumber)) {
                   query[subField.field] = searchNumber;
