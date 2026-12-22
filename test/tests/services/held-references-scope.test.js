@@ -9,6 +9,7 @@ import ResourceUpdater from '../../../src/services/resource-updater';
 import HasManyGetter from '../../../src/services/has-many-getter';
 import PieStatGetter from '../../../src/services/pie-stat-getter';
 import { redactCopies } from '../../../src/services/related-record-scopes';
+import { referenceOf } from '../../../src/utils/held-references';
 
 const { ObjectId } = mongoose.Types;
 const user = { renderingId: 1, id: 7 };
@@ -590,6 +591,22 @@ describe('service > scope of the references a record holds in lists and embedded
 
       expect(sameLabel).toStrictEqual([{ key: ['Carol'], value: 2 }]);
     });
+  });
+
+  it('reads a reference declared with a model as one declared with its name', async () => {
+    expect.assertions(2);
+    const byModel = { type: 'ObjectId', ref: Client };
+    const Note = mongoose.model('HrNote', new mongoose.Schema({
+      author: byModel, readers: [byModel],
+    }), 'hr_notes');
+
+    const { fields } = await getSchema(Note, { Mongoose: mongoose, connections: { mongoose } });
+    const referenceIn = (name) => fields.find(({ field }) => field === name).reference;
+
+    expect([referenceIn('author'), referenceIn('readers')])
+      .toStrictEqual(['HrClient._id', 'HrClient._id']);
+    expect(['author', 'readers'].map((name) => referenceOf(Note.schema.path(name))))
+      .toStrictEqual(['HrClient._id', 'HrClient._id']);
   });
 
   describe('when saving a record served without its hidden keys', () => {
