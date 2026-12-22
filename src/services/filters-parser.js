@@ -80,6 +80,9 @@ function FiltersParser(model, timezone, options, user) {
 
   this.formatAggregation = async (aggregator, formatedConditions) => {
     const aggregatorOperator = this.formatAggregatorOperator(aggregator);
+    // No alternative to meet matches nothing: mongoose drops an empty $or, and MongoDB refuses it.
+    if (aggregatorOperator === '$or' && !formatedConditions?.length) return MATCHES_NOTHING;
+
     return { [aggregatorOperator]: formatedConditions };
   };
 
