@@ -21,6 +21,9 @@ const hasId = (element) => !_.isNil(element?._id);
 // A value more elements than this hold does not tell which of them one is.
 const MAX_HOLDERS = 20;
 
+// Beyond this many comparisons, texts are matched in turn rather than by their longest sequence.
+const MAX_COMPARISONS = 4e6;
+
 const describe = (element) => {
   const entries = entriesOf(element);
   return {
@@ -70,9 +73,42 @@ function likenesses(from, to) {
   }));
 }
 
+// The ranks of the longest sequence of texts two lists have in common, in order.
+function longestCommon(texts, others) {
+  const [known, otherKnown] = [new Set(texts), new Set(others)];
+  const rows = [...texts.keys()].filter((rank) => otherKnown.has(texts[rank]));
+  const columns = [...others.keys()].filter((rank) => known.has(others[rank]));
+  if (rows.length * columns.length > MAX_COMPARISONS) return [];
+
+  const isSame = (row, column) => texts[rows[row]] === others[columns[column]];
+  // The length of the longest one from each pair of ranks on.
+  const lengths = Array.from({ length: rows.length + 1 }, () => (
+    new Uint32Array(columns.length + 1)));
+  _.rangeRight(rows.length).forEach((row) => _.rangeRight(columns.length).forEach((column) => {
+    lengths[row][column] = isSame(row, column)
+      ? lengths[row + 1][column + 1] + 1
+      : Math.max(lengths[row + 1][column], lengths[row][column + 1]);
+  }));
+
+  const common = [];
+  let [row, column] = [0, 0];
+  while (row < rows.length && column < columns.length) {
+    if (isSame(row, column)) {
+      common.push([rows[row], columns[column]]);
+      row += 1;
+      column += 1;
+    } else if (lengths[row + 1][column] >= lengths[row][column + 1]) {
+      row += 1;
+    } else {
+      column += 1;
+    }
+  }
+  return common;
+}
+
 /*
  * Pairs the elements of a list that have no id. In this order, an element sent is:
- * 1. one unchanged, at the same place first, or from either end when others moved;
+ * 1. one unchanged, at the same place first, or in the same order when the length changed;
  * 2. the one most of whose values it shares, when no other comes as close;
  * 3. one edited in place, when as many were sent as served between two paired ones;
  * 4. the only one there with the same fields filled, when it is not closer to another.
@@ -99,23 +135,14 @@ function pairByContent(stored, served, sent) {
   };
 
   const pairSame = (textIn) => {
-    const isSame = (index, at) => textIn(from[index]) === textIn(to[at]);
-    const added = to.length - from.length;
-    const countSame = (shift) => from
-      .filter((_element, index) => to[index + shift] && isSame(index, index + shift)).length;
-    if (!added || (added > 0 && countSame(0) >= countSame(added))) {
-      from.forEach((_element, index) => { if (isSame(index, index)) pair(index, index); });
-    } else {
-      // One was removed, or added before others: those before it are
-      // where they were, those after it moved.
-      const shortest = Math.min(from.length, to.length);
-      const before = _.range(shortest).findIndex((index) => !isSame(index, index));
-      _.range(before === -1 ? shortest : before).forEach((index) => pair(index, index));
-      _.range(1, shortest + 1).every((rank) => {
-        const [index, at] = [from.length - rank, to.length - rank];
-        if (isSame(index, at)) pair(index, at);
-        return isSame(index, at);
+    if (from.length === to.length) {
+      from.forEach((element, index) => {
+        if (textIn(element) === textIn(to[index])) pair(index, index);
       });
+    } else {
+      const [ones, others] = [[...left], [...free]];
+      longestCommon(ones.map((index) => textIn(from[index])), others.map((at) => textIn(to[at])))
+        .forEach(([rank, otherRank]) => pair(ones[rank], others[otherRank]));
     }
     const places = _.groupBy([...free], (at) => textIn(to[at]));
     [...left].forEach((index) => {
@@ -178,6 +205,12 @@ function pairElements(stored, served, sent) {
     // A copy of an element is another one.
     indexes.delete(id);
   });
+
+  // Those stored without an id come back without one, as new ones do.
+  const [from, to] = [served, sent]
+    .map((elements) => [...elements.keys()].filter((index) => !hasId(elements[index])));
+  pairByContent(from.map((index) => stored[index]), _.at(served, from), _.at(sent, to))
+    .forEach((index, at) => pairs.set(to[at], from[index]));
   return pairs;
 }
 
