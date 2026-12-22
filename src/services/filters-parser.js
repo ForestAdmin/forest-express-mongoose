@@ -5,6 +5,7 @@ import { NoMatchingOperatorError, InvalidFiltersFormatError } from './errors';
 import utils from '../utils/schema';
 import Flattener from './flattener';
 import getScopedParams from '../utils/scopes';
+import { referenceOf, referencesBeneath, typesAt } from '../utils/held-references';
 
 const AGGREGATOR_OPERATORS = ['and', 'or'];
 
@@ -15,6 +16,9 @@ const warningFor = (collectionName, error) => (
 );
 
 const { FLATTEN_SEPARATOR } = Flattener;
+
+// What a negated operator refuses.
+const NEGATED_OPERATORS = { not: 'equal', not_equal: 'equal', not_contains: 'contains' };
 
 // Read as mongoose casts a record id, so a scope count and a findById agree on the record.
 // Number reads a string the same way, for a mongoose older than 5.4 that has no cast().
@@ -139,6 +143,15 @@ function FiltersParser(model, timezone, options, user) {
     }
   };
 
+  const pathOf = (field) => Flattener.unflattenFieldName(this.formatField(field));
+
+  const keyTypeAt = (path) => {
+    const type = model.schema?.path?.(path);
+    if (!referenceOf(type)) return null;
+    const { instance } = type.caster?.instance ? type.caster : type;
+    return instance === 'ObjectID' ? 'ObjectId' : instance;
+  };
+
   this.getParserForField = async (key) => {
     const [fieldName, subfieldName] = key.split(':');
 
@@ -155,9 +168,11 @@ function FiltersParser(model, timezone, options, user) {
       ? field.type
       : utils.getNestedFieldType(model.schema, fieldPath);
 
-    if (!fieldType) return (val) => val;
+    // The type of the keys a list holds, or an element of a list of objects.
+    const keyType = !fieldType || Array.isArray(fieldType) ? keyTypeAt(pathOf(key)) : null;
+    if (!fieldType && !keyType) return (val) => val;
 
-    const parse = this.getParserForType(fieldType);
+    const parse = this.getParserForType(keyType ?? fieldType);
 
     return (value) => {
       if (value && Array.isArray(value)) {
@@ -247,7 +262,7 @@ function FiltersParser(model, timezone, options, user) {
     }
 
     if (!field.reference) {
-      return condition;
+      return this.restrictReferenceKeyCondition(condition, fieldName);
     }
 
     const subModel = utils.getReferenceModel(options, field.reference);
@@ -294,41 +309,84 @@ function FiltersParser(model, timezone, options, user) {
     return resultCondition;
   };
 
+  // The fields along a path that hold a list, the last one included.
+  const listsAlong = (path) => {
+    const names = path.split('.');
+    return names.map((_name, index) => names.slice(0, index + 1).join('.'))
+      .filter((prefix) => model.schema?.path?.(prefix)?.instance === 'Array')
+      .map((prefix) => prefix.replace('.', ':'));
+  };
+
+  // On a row holding several keys, a condition reads those of the related records the user may see
+  // and no other: a hidden key neither makes the row match nor keeps it from matching.
+  const restrictKeysCondition = async (condition, lists, visibleKeysMatching) => {
+    const { field, operator, value } = condition;
+    if (value === null && operator === 'equal') return condition;
+
+    const visible = { field, operator: 'in', value: await visibleKeysMatching(condition) };
+    const refused = NEGATED_OPERATORS[operator];
+    if (!refused) return visible;
+
+    const refusedKeys = value === null
+      ? [null] : await visibleKeysMatching({ ...condition, operator: refused });
+    return {
+      aggregator: 'and',
+      conditions: [
+        ...refusedKeys.map((key) => ({ field, operator: 'not_equal', value: key })),
+        {
+          aggregator: 'or',
+          conditions: [
+            { field, operator: 'equal', value: null },
+            // A list holds no related record when it is empty, not only when null.
+            ...lists.map((list) => ({ field: list, operator: 'equal', value: [] })),
+            visible,
+          ],
+        },
+      ],
+    };
+  };
+
+  // A value describing an embedded object or a list as a whole would be compared with the keys
+  // stored in it: it matches no row when some of them may be hidden.
+  this.restrictWholeValueCondition = async (condition, types) => {
+    if (!_.isObject(condition.value)) return condition;
+
+    const scopes = await Promise.all(_.uniq(types.flatMap((type) => referencesBeneath(type)))
+      .map((reference) => FiltersParser
+        .relatedScopeCondition({ reference }, user, timezone, options)));
+    return scopes.some(Boolean) ? { field: '_id', operator: 'in', value: [] } : condition;
+  };
+
   // A condition on the reference itself reads the related record's key, so it matches what it
   // matches unscoped, less the rows whose related record is hidden: on a row with no related
   // record, or on a related record the user may see. `blank` already leaves out every stored key.
   this.restrictReferenceKeyCondition = async (condition, fieldName) => {
     if (!user || condition.operator === 'blank') return condition;
 
-    const field = SchemaUtils.getField(modelSchema, fieldName);
+    const declared = SchemaUtils.getField(modelSchema, fieldName);
     // A smart relationship is filtered by the customer's own code, never by its stored key.
-    if (!field?.reference || field.isVirtual) return condition;
+    if (!declared || declared.isVirtual) return condition;
 
+    const path = pathOf(condition.field);
+    const types = typesAt(model, path);
+    const reference = declared.reference ?? (types.length === 1 ? referenceOf(types[0]) : null);
+    if (!reference) return this.restrictWholeValueCondition(condition, types);
+
+    const field = { reference };
     const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
     if (!scope) return condition;
 
-    // Parsed as the reference itself is, so a value that names no key matches none, as unscoped.
-    const [matchingKey] = Object.values(await this.perform(JSON.stringify(condition)));
-    const relatedModel = utils.getReferenceModel(options, field.reference);
-    const uncastQuery = { [utils.getReferenceField(field.reference)]: matchingKey };
-    let query;
-    try {
-      // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
-      query = relatedModel.find().cast(relatedModel, uncastQuery);
-    } catch {
-      // A value no key can take is left as written, and the aggregate compares it as the
-      // filter does with the related scope off.
-      query = uncastQuery;
+    // The keys of the related records the user may see that a condition matches.
+    const visibleKeysMatching = async (keyCondition) => FiltersParser.relatedKeys(
+      field, { $and: [await this.queryOnRelatedKey(keyCondition, reference), scope] }, options,
+    );
+
+    const lists = listsAlong(path);
+    if (Array.isArray(declared.type) || lists.length) {
+      return restrictKeysCondition(condition, lists, visibleKeysMatching);
     }
 
-    // A reference holding several keys holds none when its list is empty, not only when null.
-    const noRelatedRecord = [{ field: condition.field, operator: 'equal', value: null }];
-    if (Array.isArray(field.type)) {
-      noRelatedRecord.push({ field: condition.field, operator: 'equal', value: [] });
-    }
-
-    // The condition itself stays, since on a reference holding several keys a visible one that
-    // matches does not mean the whole reference does.
+    // The condition itself stays, so it matches no more than it does unscoped.
     return {
       aggregator: 'and',
       conditions: [
@@ -336,16 +394,28 @@ function FiltersParser(model, timezone, options, user) {
         {
           aggregator: 'or',
           conditions: [
-            ...noRelatedRecord,
-            {
-              field: fieldName,
-              operator: 'in',
-              value: await FiltersParser.relatedKeys(field, { $and: [query, scope] }, options),
-            },
+            { field: condition.field, operator: 'equal', value: null },
+            { field: condition.field, operator: 'in', value: await visibleKeysMatching(condition) },
           ],
         },
       ],
     };
+  };
+
+  // A condition on a key as the related collection reads it.
+  this.queryOnRelatedKey = async (condition, reference) => {
+    // Parsed as the reference itself is, so a value that names no key matches none, as unscoped.
+    const [matchingKey] = Object.values(await this.perform(JSON.stringify(condition)));
+    const relatedModel = utils.getReferenceModel(options, reference);
+    const uncastQuery = { [utils.getReferenceField(reference)]: matchingKey };
+    try {
+      // Cast as `find` casts it, since the keys are read through an aggregate that casts nothing.
+      return relatedModel.find().cast(relatedModel, uncastQuery);
+    } catch {
+      // A value no key can take is left as written, and the aggregate compares it as the
+      // filter does with the related scope off.
+      return uncastQuery;
+    }
   };
 
   this.replaceAllReferences = async (filtersString) => BaseFiltersParser

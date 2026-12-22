@@ -5,7 +5,7 @@ const ResourcesGetter = require('./resources-getter');
 const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const { isObjectId } = require('../utils/object-id');
-const redactRelatedRecords = require('./related-record-scopes').default;
+const { default: redactRelatedRecords, keepHiddenKeys } = require('./related-record-scopes');
 
 // MongoDB's code for a write a unique index refuses.
 const DUPLICATE_KEY_ERROR_CODE = 11000;
@@ -33,10 +33,13 @@ class ResourceUpdater {
     delete this._record._id;
 
     const flattenedFields = Flattener.getFlattenedFieldsName(schema.fields);
+    const changes = await keepHiddenKeys(
+      this._model, recordId, this._record, this._user, this._params.timezone,
+    );
 
     const query = this._model.findByIdAndUpdate(
       recordId,
-      { $set: Flattener.flattenRecordDataForUpdates(this._record, null, flattenedFields) },
+      { $set: Flattener.flattenRecordDataForUpdates(changes, null, flattenedFields) },
       { new: true, runValidators: true },
     );
 

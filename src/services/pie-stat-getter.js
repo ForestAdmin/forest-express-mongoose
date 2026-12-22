@@ -5,7 +5,7 @@ import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
 import {
-  emptyHiddenHeldKeys, redactKeysHeldBy, visibleJoinedRowsStages,
+  emptyHiddenHeldKeys, redactSliceKeys, visibleJoinedRowsStages,
 } from './related-record-scopes';
 
 class PieStatGetter {
@@ -71,14 +71,12 @@ class PieStatGetter {
         populateGroupByField, subFieldName, records.value, this._user, params.timezone, this._opts,
       );
     }
-    // Grouped by the reference itself, each slice is keyed by the related record served whole.
-    if (populateGroupByField && !subFieldName) {
-      const relatedRecords = records.value.map((slice) => slice.key).filter(_.isPlainObject);
-      await redactKeysHeldBy(
-        utils.getReferenceModel(this._opts, populateGroupByField.reference),
-        relatedRecords, this._user, params.timezone,
-      );
-    }
+    // A label may be a related record, a list or an embedded object, served whole.
+    const labelledModel = populateGroupByField && subFieldName
+      ? utils.getReferenceModel(this._opts, populateGroupByField.reference) : this._model;
+    await redactSliceKeys(
+      labelledModel, subFieldName ?? groupByFieldName, records.value, this._user, params.timezone,
+    );
 
     if (field && field.type === 'Date') {
       _.each(records.value, (record) => {
