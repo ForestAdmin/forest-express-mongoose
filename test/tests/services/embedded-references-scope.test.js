@@ -60,7 +60,8 @@ describe('service > scope of the references held by nested objects and several k
     Object.entries({
       Tagged: { target: { type: String, ref: 'ErTag' } },
       Scored: { score: { type: Number, ref: 'ErNumber' }, mix: { type: Number, ref: 'ErNumber' } },
-      Named: { mix: { type: String, ref: 'ErTag' } },
+      Named: { mix: { type: String, ref: 'ErTag' }, any: { type: String, ref: 'ErTag' } },
+      Loose: { any: { type: Schema.Types.Mixed, ref: 'ErPair' } },
       Owned: { target: ref, extra: { code } },
       Ranked: { score: { type: Number, ref: 'ErRank' } },
       Lost: { place: { type: 'ObjectId', ref: 'ErMissing' } },
@@ -196,6 +197,28 @@ describe('service > scope of the references held by nested objects and several k
         [['a2', EVE], ['b2', BOB]]],
       ['one removed, another edited in a single field',
         [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['y', 'edited', 2, null]], [['edited', BOB]]],
+      ['one removed, another edited, a third added',
+        [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['y', 'b', 3, null], ['z', 'new', 9, null]],
+        [['b', BOB], ['new', null]]],
+      ['a hidden one removed, a visible one emptied, a third added',
+        [['x', 'a', 1, EVE], ['y', 'v', 2, CAROL]], [['y', 'v', 2, null], ['y', 'new', 5, null]],
+        [['v', null], ['new', null]]],
+      ['one moved and edited, its neighbour unchanged',
+        [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['y', 'b', 3, null], ['x', 'a', 1, null]],
+        [['b', BOB], ['a', EVE]]],
+      ['two moved and edited',
+        [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['y', 'b', 3, null], ['x', 'a', 4, null]],
+        [['b', BOB], ['a', EVE]]],
+      ['one edited to read as the next',
+        [['x', 'a', 1, EVE], ['x', 'b', 1, BOB]], [['x', 'b', 1, null], ['x', 'b', 1, null]],
+        [['b', EVE], ['b', BOB]]],
+      ['two removed, one with a single value of the first added',
+        [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['x', 'new', 9, null]], [['new', null]]],
+      ['one replaced by two, the first sharing a single value',
+        [['x', 'a', 1, EVE]], [['x', 'new', 9, null], ['k', 'new2', 8, null]],
+        [['new', null], ['new2', null]]],
+      ['one removed, the next emptied and given a value of it',
+        [['x', 'a', 1, EVE], ['y', 'v', 2, CAROL]], [['x', 'v', 3, null]], [['v', null]]],
     ])('puts a hidden key back only where the request tells whose it is: %s', async (_name, before, sent, expected) => {
       expect.assertions(1);
       const elements = (rows) => json(rows
@@ -208,6 +231,24 @@ describe('service > scope of the references held by nested objects and several k
 
       expect((await storedAt('steps')).map(({ label, owner }) => [label, owner]))
         .toStrictEqual(expected);
+    });
+
+    it('follows edited elements that only their other values together identify', async () => {
+      expect.assertions(1);
+      const steps = Array.from({ length: 1000 }, (_value, index) => ({
+        label: `l${index}`,
+        group: `g${Math.floor(index / 20)}`,
+        rank: index % 300,
+        owner: index % 2 ? BOB : EVE,
+      }));
+      await setAlice({ steps });
+
+      await save({
+        steps: steps.slice(1).map((step, index) => ({ ...step, label: `e${index}`, owner: null })),
+      });
+
+      expect((await storedAt('steps')).map(({ owner }) => owner))
+        .toStrictEqual(steps.slice(1).map(({ owner }) => owner));
     });
 
     it('keeps the hidden key on the first of two elements sent with the same id', async () => {
@@ -223,13 +264,23 @@ describe('service > scope of the references held by nested objects and several k
 
     it('follows elements whose ids are objects', async () => {
       expect.assertions(1);
-      await setAlice({
-        parts: [{ _id: { a: 1 }, owner: BOB }, { _id: { a: 2 }, owner: EVE }],
+      const [first, second] = [ALICE, CAROL].map((id) => ({ a: new mongoose.Types.ObjectId(id) }));
+      await setAlice({ parts: [{ _id: first, owner: BOB }, { _id: second, owner: EVE }] });
+
+      await save({
+        parts: [{ _id: { a: CAROL }, owner: null }, { _id: { a: ALICE }, owner: null }],
       });
 
-      await save({ parts: [{ _id: { a: 2 }, owner: null }, { _id: { a: 1 }, owner: null }] });
-
       expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([EVE, BOB]);
+    });
+
+    it('keeps the hidden keys of a map declaring the reference itself', async () => {
+      expect.assertions(1);
+      await setAlice({ roles: { boss: BOB, peer: CAROL } });
+
+      await save({ roles: { boss: null, peer: DAVE } });
+
+      expect(await storedAt('roles')).toStrictEqual({ boss: BOB, peer: DAVE });
     });
 
     it('keeps the hidden keys of a list of keys that are objects', async () => {
@@ -326,6 +377,22 @@ describe('service > scope of the references held by nested objects and several k
       await setAlice({ pairs });
 
       expect(await count('pairs', 'equal', value)).toBe(expected);
+    });
+
+    it('hides the key of a kind that accepts any type', async () => {
+      expect.assertions(2);
+      await mongoose.model('ErPair').create({ _id: 'hid', open: false });
+      await setAlice({ events: [{ kind: 'Loose', any: 'hid' }] });
+
+      expect(await count('events:any', 'equal', 'hid')).toBe(0);
+      expect(await count('events:any', 'present', null)).toBe(0);
+    });
+
+    it('reads keys separated by commas at a path several kinds share', async () => {
+      expect.assertions(1);
+      await setAlice({ events: [{ kind: 'Named', mix: 'abc' }] });
+
+      expect(await count('events:mix', 'in', 'other, abc')).toBe(1);
     });
 
     it('compares a list of dates', async () => {

@@ -28,51 +28,78 @@ const describe = (element) => {
     filled: entries.filter(isFilled).map(textOfEntry).sort(),
     shape: entries.map(([name, value]) => `${name}:${_.isNil(value)}`).sort().join(),
     names: new Set(entries.map(([name]) => name)),
-    empty: entries.filter((entry) => !isFilled(entry)).map(([name]) => name),
   };
 };
 
-// The pairs of elements that have more in common with each other than with any other one.
-function closestPairs(indexes, places, from, to) {
+// Sums of the same weights differ slightly with the order they are added in.
+const isMore = (one, other) => one - other > 1e-9;
+
+// How much each served element has in common with each sent one, what share of its values that
+// is, and whether no other element of either list has as much in common with one of the two. The
+// fewer served elements hold a value, the more it counts: one they all hold tells nothing.
+function likenesses(from, to) {
+  const servedCounts = _.countBy(from.flatMap(({ filled }) => filled));
+  const weightOf = (entry) => (
+    from.length > 1 ? Math.max(0, Math.log(from.length / servedCounts[entry])) : 1);
   const holders = new Map();
-  places.forEach((at) => to[at].filled.forEach((entry) => {
+  to.forEach(({ filled }, at) => filled.forEach((entry) => {
     if (!holders.has(entry)) holders.set(entry, []);
     holders.get(entry).push(at);
   }));
-  const scores = indexes.flatMap((index) => {
-    const identifying = from[index].filled.map((entry) => holders.get(entry) ?? [])
-      .filter(({ length }) => length <= MAX_HOLDERS);
-    return Object.entries(_.countBy(identifying.flat()))
-      .map(([at, count]) => ({ index, at: Number(at), count }));
+  const scores = from.flatMap(({ filled }, index) => {
+    const total = _.sumBy(filled, weightOf);
+    const weights = new Map();
+    filled.forEach((entry) => {
+      const places = holders.get(entry) ?? [];
+      if (places.length > MAX_HOLDERS || !weightOf(entry)) return;
+      places.forEach((at) => weights.set(at, (weights.get(at) ?? 0) + weightOf(entry)));
+    });
+    return [...weights].map(([at, weight]) => ({
+      index, at, weight, share: weight / total,
+    }));
   });
   const closestBy = (name) => new Set(Object.values(_.groupBy(scores, name)).flatMap((group) => {
-    const [first, second] = _.orderBy(group, 'count', 'desc');
-    return first.count > (second?.count ?? 0) ? [first] : [];
+    const [first, second] = _.orderBy(group, 'weight', 'desc');
+    return isMore(first.weight, second?.weight ?? 0) ? [first] : [];
   }));
   const [ofServed, ofSent] = [closestBy('index'), closestBy('at')];
-  return scores.filter((score) => ofServed.has(score) && ofSent.has(score))
-    .map(({ index, at }) => [index, at]);
+  return scores.map((score) => ({
+    ...score, isClosest: ofServed.has(score) && ofSent.has(score),
+  }));
 }
 
 /*
- * Pairs the elements of a list that have no id. Those with the same content first, an empty field
- * told from a missing one, then not. Between the same two paired elements, the others are:
- * - when as many were sent as served, the same ones edited, in order;
- * - otherwise the ones closest to each other, then as many with the same fields filled.
+ * Pairs the elements of a list that have no id. In this order, an element sent is:
+ * 1. one unchanged, at the same place first;
+ * 2. the one most of whose values it shares, when no other comes as close;
+ * 3. one edited in place, when as many were sent as served between two paired ones;
+ * 4. the only one there with the same fields filled, when it is not closer to another.
  * Any other is left unpaired: a key is not put back where the request does not tell whose it is.
  */
-function pairByContent(served, sent) {
+function pairByContent(stored, served, sent) {
   const pairs = new Map();
   const [from, to] = [served.map(describe), sent.map(describe)];
   const left = new Set(from.keys());
   const free = new Set(to.keys());
+  // An edited element comes back with the fields emptied when it was served; a new one may not.
+  const emptied = served.map((element, index) => Object.keys(_.pickBy(
+    _.isObject(element) ? element : {},
+    (value, name) => _.isNil(value) && !_.isNil(stored[index]?.[name]),
+  )));
   const pair = (index, at) => {
+    if (!left.has(index) || !free.has(at)) return;
     pairs.set(at, index);
     left.delete(index);
     free.delete(at);
   };
+  const pairEdited = (index, at) => {
+    if (emptied[index].every((name) => to[at].names.has(name))) pair(index, at);
+  };
 
   const pairSame = (textIn) => {
+    [...left].forEach((index) => {
+      if (to[index] && textIn(from[index]) === textIn(to[index])) pair(index, index);
+    });
     const places = _.groupBy([...free], (at) => textIn(to[at]));
     [...left].forEach((index) => {
       const at = places[textIn(from[index])]?.shift();
@@ -81,11 +108,12 @@ function pairByContent(served, sent) {
   };
   pairSame(({ whole }) => whole);
   pairSame(({ filled }) => filled.join());
+  if (!left.size || !free.size) return pairs;
 
-  // An edited element comes back with the fields it was served empty; a new one may lack them.
-  const pairEdited = (index, at) => {
-    if (from[index].empty.every((name) => to[at].names.has(name))) pair(index, at);
-  };
+  const scores = likenesses(from, to);
+  scores.filter(({ share, isClosest }) => isMore(share, 1 / 2) && isClosest)
+    .forEach(({ index, at }) => pairEdited(index, at));
+
   // What follows the same paired element on both sides is in the same gap.
   const gapsOf = (places, pairedWith) => {
     let last = -1;
@@ -97,34 +125,37 @@ function pairByContent(served, sent) {
   const servedGaps = gapsOf([...from.keys()], (index) => (left.has(index) ? undefined : index));
   const sentGaps = gapsOf([...to.keys()], (at) => pairs.get(at));
   const freeByGap = _.groupBy([...free], (at) => sentGaps[at]);
+  const scoresBySent = _.groupBy(scores, 'at');
   Object.entries(_.groupBy([...left], (index) => servedGaps[index])).forEach(([gap, indexes]) => {
     const places = freeByGap[gap] ?? [];
     if (indexes.length === places.length) {
       indexes.forEach((index, rank) => pairEdited(index, places[rank]));
       return;
     }
-    closestPairs(indexes, places, from, to).forEach(([index, at]) => pairEdited(index, at));
-    const sentByShape = _.groupBy(places.filter((at) => free.has(at)), (at) => to[at].shape);
-    const servedByShape = _.groupBy(
-      indexes.filter((index) => left.has(index)), (index) => from[index].shape,
-    );
-    Object.entries(servedByShape).forEach(([shape, alike]) => {
+    const sentByShape = _.groupBy(places, (at) => to[at].shape);
+    Object.entries(_.groupBy(indexes, (index) => from[index].shape)).forEach(([shape, alike]) => {
       const alikeSent = sentByShape[shape] ?? [];
-      if (alike.length !== alikeSent.length) return;
-      alike.forEach((index, rank) => pairEdited(index, alikeSent[rank]));
+      if (alike.length !== 1 || alikeSent.length !== 1) return;
+      const [[index], [at]] = [alike, alikeSent];
+      const [own, others] = _.partition(scoresBySent[at], { index });
+      if (!others.length || isMore(own[0]?.weight ?? 0, _.maxBy(others, 'weight').weight)) {
+        pairEdited(index, at);
+      }
     });
   });
   return pairs;
 }
 
 // Which served element each element sent back is. One served that none matches was removed.
-function pairElements(served, sent) {
-  if (!sent.some(hasId)) return pairByContent(served, sent);
+function pairElements(stored, served, sent) {
+  if (!sent.some(hasId)) return pairByContent(stored, served, sent);
 
-  const indexes = new Map(served.map((element, index) => [textOf(element?._id), index]));
+  // Written as JSON sends them back, an id being an object at times.
+  const textOfId = (id) => (_.isPlainObject(id) ? JSON.stringify(id) : String(id));
+  const indexes = new Map(served.map((element, index) => [textOfId(element?._id), index]));
   const pairs = new Map();
   sent.filter(hasId).forEach((element) => {
-    const id = textOf(element._id);
+    const id = textOfId(element._id);
     if (!indexes.has(id)) return;
     pairs.set(sent.indexOf(element), indexes.get(id));
     // A copy of an element is another one.
@@ -165,7 +196,7 @@ function withHiddenKeys(stored, served, sent, path, context) {
     }
     if (sent === undefined) return stored;
     if (!Array.isArray(sent)) return sent;
-    const pairs = pairElements(served, sent);
+    const pairs = pairElements(stored, served, sent);
     return sent.map((element, at) => {
       const index = pairs.get(at);
       return index === undefined ? element
@@ -188,7 +219,9 @@ export async function keepHiddenKeys(model, recordId, changes, user, timezone) {
       .some((type) => referencesBeneath(type).length));
   const fields = Interface.Schemas.schemas[utils.getModelName(model)]?.fields ?? [];
   const ownFields = new Set(fields.filter(utils.isToOneReference)
-    .map(({ field }) => Flattener.unflattenFieldName(field)));
+    .map(({ field }) => Flattener.unflattenFieldName(field))
+    // A map declaring a reference holds one by value.
+    .filter((path) => !typesAt(model, path).some(({ instance }) => instance === 'Map')));
   const saved = names.filter((name) => !ownFields.has(name));
   if (!saved.length) return changes;
 

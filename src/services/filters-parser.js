@@ -208,7 +208,9 @@ function FiltersParser(model, timezone, options, user) {
     const parseFct = await this.getParserForField(field);
     const keyTypes = keyTypesAt(pathOf(field));
     if (keyTypes.length > 1 && !_.isNil(value)) {
-      const keys = _.castArray(value).flatMap((one) => keysNamed(one, keyTypes));
+      const isText = operator === 'in' && typeof value === 'string';
+      const values = isText ? value.split(',').map((one) => one.trim()) : _.castArray(value);
+      const keys = values.flatMap((one) => keysNamed(one, keyTypes));
       if (['in', 'equal'].includes(operator)) return { $in: keys };
       if (['not_in', 'not', 'not_equal'].includes(operator)) return { $nin: keys };
     }
@@ -505,7 +507,10 @@ function FiltersParser(model, timezone, options, user) {
     };
     const verdicts = await Promise.all(references.map(async (reference, index) => {
       const keyTypes = types.filter((type) => referenceOf(type) === reference).map(keyTypeOf);
-      const held = keys.filter((key) => !typeOfKey(key) || keyTypes.includes(typeOfKey(key)));
+      // Another type, such as Mixed, may hold any key.
+      const isOfAnyType = _.difference(keyTypes, ['ObjectId', 'String', 'Number']).length > 0;
+      const held = keys.filter((key) => (
+        isOfAnyType || !typeOfKey(key) || keyTypes.includes(typeOfKey(key))));
       if (!scopes[index]) return { visible: held, hidden: [] };
       // Nothing tells which keys are hidden in a collection that is not loaded.
       if (!utils.getReferenceModel(options, reference)) return { visible: [], hidden: held };
