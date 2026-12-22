@@ -1,5 +1,5 @@
 import _ from 'lodash';
-import { isJoinedReference } from './schema';
+import { getReferencedModelName, isJoinedReference } from './schema';
 import Flattener from '../services/flattener';
 import { valueAt } from './mongoose-document';
 
@@ -10,9 +10,8 @@ import { valueAt } from './mongoose-document';
 
 /** The reference a mongoose path declares, or that its elements do, as `collection._id`. */
 export function referenceOf(type) {
-  const ref = type?.options?.ref ?? type?.caster?.options?.ref;
-  const name = ref?.modelName ?? ref;
-  return typeof name === 'string' ? `${name}._id` : null;
+  const name = getReferencedModelName(type);
+  return name ? `${name}._id` : null;
 }
 
 const kindsOf = (schema) => Object.values(schema.discriminators ?? {});
