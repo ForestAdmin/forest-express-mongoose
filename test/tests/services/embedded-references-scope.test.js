@@ -67,7 +67,11 @@ describe('service > scope of the references held by nested objects and several k
       Loose: { any: { type: Schema.Types.Mixed, ref: 'ErPair' } },
       Owned: { target: ref, extra: { code } },
       Ranked: { score: { type: Number, ref: 'ErRank' } },
-      Lost: { place: { type: 'ObjectId', ref: 'ErMissing' } },
+      Lost: {
+        place: { type: 'ObjectId', ref: 'ErMissing' },
+        gone: { type: String, ref: 'ErMissing' },
+      },
+      Kept: { gone: { type: String, ref: 'ErTag' } },
       Found: { place: ref },
     }).forEach(([kind, fields]) => events.discriminator(kind, new Schema(fields, withoutId)));
     mongoose.model('ErCode', new Schema({ _id: String, open: Boolean }), 'er_codes');
@@ -520,6 +524,14 @@ describe('service > scope of the references held by nested objects and several k
       // Carol and Dave have no list.
       expect(await count('friends', 'not_equal', value)).toBe(different + 2);
     });
+
+    it('leaves out the rows with no list when asked for those that have one', async () => {
+      expect.assertions(1);
+      await Client.updateMany({ _id: { $ne: ALICE } }, { friends: null });
+      await setAlice({ friends: [CAROL] });
+
+      expect(await count('friends', 'not_equal', null)).toBe(1);
+    });
   });
 
   describe('when grouping a pie chart', () => {
@@ -564,6 +576,16 @@ describe('service > scope of the references held by nested objects and several k
     const [served] = await redactCopies(Client, [{ _id: ALICE, ...held }], user, { timezone });
 
     expect(json(served)).toStrictEqual({ _id: ALICE, ...expected });
+  });
+
+  it('leaves out a key that may be one of a collection with a scope that is not loaded', async () => {
+    expect.assertions(1);
+    scopes.ErMissing = scopes.ErClient;
+    const record = { _id: ALICE, events: [{ kind: 'Removed', gone: 'x' }] };
+
+    const [served] = await redactCopies(Client, [record], user, { timezone });
+
+    expect(json(served.events)).toStrictEqual([{ kind: 'Removed', gone: null }]);
   });
 
   it('leaves out a hidden key of an object whose kind is no longer declared', async () => {
