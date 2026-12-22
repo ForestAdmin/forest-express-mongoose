@@ -53,6 +53,7 @@ describe('service > scope of the references held by nested objects and several k
       }],
       sub: new Schema({ extra: { owner: ref, code } }, withoutId),
       events: [event],
+      lost: [{ type: Schema.Types.ObjectId, ref: 'ErMissing' }],
     });
     clientSchema.pre('findOneAndUpdate', () => { if (hookError) throw hookError; });
     Client = mongoose.model('ErClient', clientSchema, 'er_clients');
@@ -226,6 +227,14 @@ describe('service > scope of the references held by nested objects and several k
         [['x', 'v', 1, BOB], ['x', 'v', 1, EVE]],
         [['y', 'new', 9, null], ['x', 'v', 1, null], ['x', 'v', 1, null]],
         [['new', null], ['v', BOB], ['v', EVE]]],
+      ['one removed, one alike left further on, the last edited',
+        [['x', 'v', 1, BOB], ['x', 'a', 1, BOB], ['x', 'v', 1, EVE], ['x', 'z', 1, BOB]],
+        [['x', 'a', 1, null], ['x', 'v', 1, null], ['x', 'z', 2, null]],
+        [['a', BOB], ['v', EVE], ['z', BOB]]],
+      ['one added between two and others alike',
+        [['x', 'a', 1, BOB], ['x', 'v', 1, BOB], ['x', 'v', 1, EVE]],
+        [['x', 'a', 1, null], ['y', 'new', 9, null], ['x', 'v', 1, null], ['x', 'v', 1, null]],
+        [['a', BOB], ['new', null], ['v', BOB], ['v', EVE]]],
       ['one removed, one alike left further on',
         [['x', 'v', 1, BOB], ['x', 'a', 2, BOB], ['x', 'v', 1, EVE]],
         [['x', 'a', 2, null], ['x', 'v', 1, null]], [['a', BOB], ['v', EVE]]],
@@ -272,6 +281,20 @@ describe('service > scope of the references held by nested objects and several k
       });
 
       expect((await storedAt('lines')).map(({ owner }) => owner)).toStrictEqual([BOB, null]);
+    });
+
+    it('follows the elements without ids of a list where others have one', async () => {
+      expect.assertions(1);
+      await Client.collection.updateOne({ _id: new mongoose.Types.ObjectId(ALICE) }, {
+        $set: {
+          parts: [{ owner: new mongoose.Types.ObjectId(BOB) },
+            { _id: 'p', owner: new mongoose.Types.ObjectId(EVE) }],
+        },
+      });
+
+      await save({ parts: [{ owner: null }, { _id: 'p', owner: null }] });
+
+      expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE]);
     });
 
     it('follows elements whose ids are objects', async () => {
@@ -415,6 +438,15 @@ describe('service > scope of the references held by nested objects and several k
       expect(await count('events:set', 'equal', ['abc', 'def'])).toBe(1);
       expect(await count('events:set', 'equal', ['abc'])).toBe(0);
       expect(await count('events:set', 'not_equal', ['abc'])).toBe(5);
+    });
+
+    it('matches no row by a key of a collection with a scope that is not loaded', async () => {
+      expect.assertions(2);
+      scopes.ErMissing = scopes.ErClient;
+      await setAlice({ lost: [LINE] });
+
+      expect(await count('lost', 'equal', LINE)).toBe(0);
+      expect(await count('lost', 'present', null)).toBe(0);
     });
 
     it('compares a list of dates', async () => {

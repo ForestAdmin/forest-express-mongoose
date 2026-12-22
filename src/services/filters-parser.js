@@ -583,6 +583,8 @@ FiltersParser.relatedScopeCondition = async (field, user, timezone, options) => 
 // listed collection is matched, where `find` would cast them and throw on some.
 FiltersParser.relatedKeys = async (field, condition, options) => {
   const relatedModel = utils.getReferenceModel(options, field.reference);
+  if (!relatedModel) return [];
+
   const referencedKey = utils.getReferenceField(field.reference);
   const records = await relatedModel
     .aggregate([{ $match: condition }, { $project: { [referencedKey]: 1 } }]);
