@@ -15,9 +15,20 @@ export function referenceOf(type) {
   return typeof name === 'string' ? `${name}._id` : null;
 }
 
+const kindsOf = (schema) => Object.values(schema.discriminators ?? {});
+
 // The schemas of the objects a path embeds, one by kind of object it accepts.
-const embeddedSchemas = ({ schema }) => (
-  schema ? [schema, ...Object.values(schema.discriminators ?? {})] : []);
+const embeddedSchemas = ({ schema }) => (schema ? [schema, ...kindsOf(schema)] : []);
+
+// The schemas describing one object: that of its own kind first, or all when its kind is unknown.
+function schemasOf(schema, object) {
+  // A list may hold null in place of an object.
+  const kind = _.isObject(object) && valueAt(object, schema.options?.discriminatorKey ?? '__t');
+  if (!kind) return [schema];
+  const own = kindsOf(schema).find(({ discriminatorMapping }) => (
+    discriminatorMapping?.value === kind));
+  return own ? [own, schema] : [schema, ...kindsOf(schema)];
+}
 
 const elementTypeOf = (type) => (type.instance === 'Map' ? type.$__schemaType : type.caster);
 
@@ -35,14 +46,29 @@ export function referencesBeneath(type, seen = new Set()) {
   ].flatMap((held) => referencesBeneath(held, seen)));
 }
 
-/** The mongoose types at a path of the model, or beneath it when it is a nested object. */
-export function typesAt(model, path) {
-  const type = model.schema?.path?.(path);
+const typesBeneathIn = (schema, path) => Object.entries(schema?.paths ?? {})
+  .filter(([name]) => name.startsWith(`${path}.`))
+  .map(([name, type]) => [name.slice(path.length), type]);
+
+function typesIn(schema, path) {
+  const type = schema?.path?.(path);
   if (type) return [type];
-  return Object.entries(model.schema?.paths ?? {})
-    .filter(([name]) => name.startsWith(`${path}.`))
-    .map(([, nested]) => nested);
+
+  // A path that only some kinds of embedded objects have.
+  const names = path.split('.');
+  return names.slice(1).flatMap((_name, index) => {
+    const embedded = schema?.path?.(names.slice(0, index + 1).join('.'))?.schema;
+    const rest = names.slice(index + 1).join('.').replace(/^\d+\./, '');
+    return embedded ? kindsOf(embedded).flatMap((kind) => typesIn(kind, rest)) : [];
+  });
 }
+
+/** The mongoose types of a path of the model: several when it depends on the kind of object. */
+export const typesAt = (model, path) => _.uniq(typesIn(model.schema, path));
+
+/** The mongoose types beneath a path of the model that is a nested object. */
+export const typesBeneath = (model, path) => typesBeneathIn(model.schema, path)
+  .map(([, type]) => type);
 
 const isMapElement = (name) => name.includes('$*');
 
@@ -67,16 +93,32 @@ function findAt(type, path, record, add) {
   if (reference) {
     add(path, reference);
   } else if (Array.isArray(value)) {
-    value.forEach((_element, index) => {
-      if (type.schema) findIn(embeddedSchemas(type), `${path}.${index}.`, record, add);
+    value.forEach((element, index) => {
+      if (type.schema) findIn(schemasOf(type.schema, element), `${path}.${index}.`, record, add);
       else findAt(elementTypeOf(type), `${path}.${index}`, record, add);
     });
   } else if (type.instance === 'Map') {
     const names = value instanceof Map ? [...value.keys()] : Object.keys(value);
     names.forEach((name) => findAt(elementTypeOf(type), `${path}.${name}`, record, add));
-  } else {
-    findIn(embeddedSchemas(type), `${path}.`, record, add);
+  } else if (type.schema) {
+    findIn(schemasOf(type.schema, value), `${path}.`, record, add);
   }
+}
+
+const joinedReferences = (schema) => (schema?.fields ?? []).filter(isJoinedReference)
+  .map(({ field, reference }) => [Flattener.unflattenFieldName(field), reference]);
+
+function placesOf(record, find) {
+  const places = new Map();
+  find((path, reference) => {
+    const value = valueAt(record, path);
+    if (_.isNil(value) || places.has(path)) return;
+    const isList = Array.isArray(value);
+    places.set(path, {
+      path, reference, isList, values: isList ? Array.from(value) : [value],
+    });
+  });
+  return [...places.values()];
 }
 
 /**
@@ -84,19 +126,22 @@ function findAt(type, path, record, add) {
  * of them.
  * @returns {{ path: string, reference: string, isList: boolean, values: any[] }[]}
  */
-export function heldReferences(model, schema, record) {
-  const places = new Map();
-  const add = (path, reference) => {
-    const value = valueAt(record, path);
-    if (_.isNil(value) || places.has(path)) return;
-    const isList = Array.isArray(value);
-    places.set(path, {
-      path, reference, isList, values: isList ? Array.from(value) : [value],
-    });
-  };
+export const heldReferences = (model, schema, record) => placesOf(record, (add) => {
+  joinedReferences(schema).forEach(([path, reference]) => add(path, reference));
+  if (model.schema?.paths) findIn(schemasOf(model.schema, record), '', record, add);
+});
 
-  (schema?.fields ?? []).filter(isJoinedReference)
-    .forEach(({ field, reference }) => add(Flattener.unflattenFieldName(field), reference));
-  if (model.schema?.paths) findIn([model.schema], '', record, add);
-  return [...places.values()];
-}
+/** Likewise for a holder keeping, under `name`, a value read at `path` of the model's records. */
+export const referencesInValue = (model, schema, path, name, holder) => placesOf(holder, (add) => {
+  joinedReferences(schema).filter(([joined]) => joined === path || joined.startsWith(`${path}.`))
+    .forEach(([joined, reference]) => add(`${name}${joined.slice(path.length)}`, reference));
+  typesAt(model, path).forEach((type) => findAt(type, name, holder, add));
+  typesBeneathIn(model.schema, path)
+    .filter(([rest]) => !isMapElement(rest))
+    .forEach(([rest, type]) => findAt(type, `${name}${rest}`, holder, add));
+});
+
+/** How many lists a path of the model goes through before its end. */
+export const listsBefore = (model, path) => path.split('.').slice(0, -1)
+  .filter((_name, index, names) => (
+    model.schema?.path?.(names.slice(0, index + 1).join('.'))?.instance === 'Array')).length;

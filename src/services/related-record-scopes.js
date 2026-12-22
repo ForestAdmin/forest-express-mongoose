@@ -8,7 +8,7 @@ import { isObjectId } from '../utils/object-id';
 import {
   copyObject, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
-import { heldReferences, referencesBeneath, typesAt } from '../utils/held-references';
+import { heldReferences, listsBefore, referencesInValue } from '../utils/held-references';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
 
@@ -197,20 +197,27 @@ const schemaOfModel = (model) => Interface.Schemas.schemas[utils.getModelName(mo
  * @param {(record: object, path: string, shown: ?any[]) => void} [options.hide] what to do with a
  * path to empty, or with the list at that path, of which `shown` is what the user may see
  * @param {Set<object>} [options.seen] the records already checked, since loaded ones may loop
+ * @param {(record: object) => object[]} [options.find] where a record holds references
  */
 async function redactLoadedRecords(
-  model, records, user, timezone, { depth = 1, hide = emptyPath, seen = new Set() } = {},
+  model,
+  records,
+  user,
+  timezone,
+  {
+    depth = 1, hide = emptyPath, seen = new Set(), find,
+  } = {},
 ) {
   // A reference to a collection Mongoose does not hold has no records to redact.
   if (!model) return;
-  const schema = schemaOfModel(model);
   const unseen = _.uniq(records).filter((record) => record && !seen.has(record));
-  if (!schema || !unseen.length) return;
+  if (!schemaOfModel(model) || !unseen.length) return;
   unseen.forEach((record) => seen.add(record));
 
   const opts = { Mongoose: model.base, connections: model.base.connections };
-  const held = unseen.flatMap((record) => heldReferences(model, schema, record)
-    .map((place) => ({ ...place, record })));
+  const held = unseen.flatMap((record) => (
+    find ? find(record) : heldReferences(model, schemaOfModel(model), record)
+  ).map((place) => ({ ...place, record })));
 
   await Promise.all(Object.entries(_.groupBy(held, 'reference')).map(async ([reference, places]) => {
     const referencedKey = utils.getReferenceField(reference);
@@ -252,40 +259,45 @@ async function redactLoadedRecords(
   }));
 }
 
-/**
- * Groups with the empty slice the slices of a chart grouped by `heldFieldName`, a key the records
- * related through `field` hold, that are labelled with the key of a record the user may not see.
- */
-export async function emptyHiddenHeldKeys(field, heldFieldName, slices, user, timezone, options) {
-  const schema = Interface.Schemas.schemas[utils.getReferenceCollectionName(field.reference)];
-  const heldField = _.find(schema?.fields, { field: heldFieldName });
-  if (!heldField || !utils.isToOneReference(heldField)) return slices;
-
-  const labels = slices.map((slice) => slice.key).filter((key) => key !== null);
-  const visibleKeys = await visibleRelatedKeys(heldField, user, timezone, options, labels);
-  if (!visibleKeys) return slices;
-
-  const visible = new Set(visibleKeys.map(String));
-  const kept = slices.filter((slice) => slice.key === null || visible.has(String(slice.key)));
-  const hidden = _.difference(slices, kept);
-  if (!hidden.length) return slices;
-
-  const hiddenValue = _.sumBy(hidden, 'value');
-  const empty = _.find(kept, { key: null });
-  if (empty) empty.value += hiddenValue;
-  else kept.push({ key: null, value: hiddenValue });
-  return _.orderBy(kept, 'value', 'desc');
-}
+// Applies to each value of a label, which holds a list for every list its path goes through.
+const eachValue = (label, lists, visit) => (lists && Array.isArray(label)
+  ? label.map((value) => eachValue(value, lists - 1, visit)).filter((value) => value !== undefined)
+  : visit(label));
 
 /**
- * Leaves out of the slice labels that are lists or objects, read from `path` of the records of
- * `model`, the records and keys a list of these records would not serve.
+ * The slices of a chart whose labels are read at `path` of the records of `model`, less the records
+ * and keys the user may not see. Slices left with the same label are one.
+ * @param {number} lists how many lists of related records lead to these records
  */
-export async function redactSliceKeys(model, path, slices, user, timezone) {
-  const labelled = slices.filter(({ key }) => Array.isArray(key) || _.isPlainObject(key));
-  const records = labelled.map(({ key }) => ({ [path]: key }));
-  await redactLoadedRecords(model, records, user, timezone);
-  labelled.forEach((slice, index) => { slice.key = records[index][path]; });
+export async function redactSlices(model, path, lists, slices, user, timezone) {
+  if (!model) return slices;
+  const depth = lists + listsBefore(model, path);
+  const holders = [];
+  slices.forEach(({ key }) => eachValue(key, depth, (value) => { holders.push({ value }); }));
+  const redacted = new Set();
+  await redactLoadedRecords(model, holders, user, timezone, {
+    find: (holder) => referencesInValue(model, schemaOfModel(model), path, 'value', holder),
+    hide: (record, heldPath, shown) => {
+      emptyPath(record, heldPath, shown);
+      redacted.add(record);
+    },
+  });
+  if (!redacted.size) return slices;
+
+  const next = holders.values();
+  const labelled = slices.map(({ key, value }) => ({
+    // A hidden key leaves a list, and is empty on its own.
+    key: eachValue(key, depth, () => {
+      const holder = next.next().value;
+      const isLeftOut = depth && Array.isArray(key)
+        && holder.value === null && redacted.has(holder);
+      return isLeftOut ? undefined : holder.value;
+    }),
+    value,
+  }));
+  const merged = Object.values(_.groupBy(labelled, ({ key }) => JSON.stringify(key ?? null)))
+    .map((same) => ({ key: same[0].key, value: _.sumBy(same, 'value') }));
+  return _.orderBy(merged, 'value', 'desc');
 }
 
 /**
@@ -345,7 +357,13 @@ function copyWithoutHidden(model, record, hidden, copies = new Map(), source = r
       && Object.hasOwnProperty.call(copy, field.field))
     .forEach((field) => { delete copy[field.field]; });
 
-  (hidden.get(record) ?? []).forEach((shown, path) => writeOnCopy(copy, path, shown));
+  (hidden.get(record) ?? []).forEach((shown, path) => {
+    // Written as the copy holds them: its related records are copies too.
+    const kept = new Set(shown);
+    const held = shown && Array.from(valueAt(record, path));
+    writeOnCopy(copy, path, shown && Array.from(valueAt(copy, path))
+      .filter((_value, index) => kept.has(held[index])));
+  });
   relatedRecordsOf(model, record, hidden).forEach(({
     path, isList, values, relatedModel,
   }) => {
@@ -381,82 +399,4 @@ export async function redactCopies(model, records, user, { timezone } = {}) {
       ? copyWithoutHidden(model, record, hidden)
       : record
   ));
-}
-
-const asSent = (value) => JSON.stringify(value);
-
-// The element sent back for each one served, by its own id, else unchanged, else at its place when
-// the list has as many elements as before. An element with none was removed.
-function elementsSentBack(served, sent) {
-  const taken = new Set();
-  const take = (index) => {
-    if (index < 0 || taken.has(index)) return -1;
-    taken.add(index);
-    return index;
-  };
-  const byId = served.map((element) => (_.isNil(element?._id) ? -1
-    : take(sent.findIndex((other) => String(other?._id) === String(element._id)))));
-  const unchanged = served.map((element, index) => (byId[index] >= 0 ? byId[index]
-    : take(sent.findIndex((other, at) => !taken.has(at) && asSent(other) === asSent(element)))));
-  return unchanged.map((found, index) => (
-    found < 0 && served.length === sent.length && _.isNil(served[index]?._id)
-      ? take(index) : found));
-}
-
-/**
- * What to store for the value `sent` back in place of the one `served`: the keys `stored` that were
- * served empty or left out of a list are put back.
- * @param {(path: string) => boolean} isOwnField whether a path is a field the user empties itself
- */
-function withHiddenKeys(stored, served, sent, path, isOwnField) {
-  if (_.isEqual(stored, served) || isOwnField(path)) return sent;
-  if (_.isNil(served)) return _.isNil(sent) ? stored : sent;
-  if (Array.isArray(stored)) {
-    if (!Array.isArray(sent)) return sent;
-    if (stored.length !== served.length) {
-      const kept = [...sent];
-      let shown = 0;
-      stored.forEach((key, index) => {
-        if (shown < served.length && _.isEqual(key, served[shown])) shown += 1;
-        else kept.splice(index, 0, key);
-      });
-      return kept;
-    }
-    const positions = elementsSentBack(served, sent);
-    return sent.map((element, at) => {
-      const index = positions.indexOf(at);
-      return index < 0 ? element
-        : withHiddenKeys(stored[index], served[index], element, `${path}.${index}`, isOwnField);
-    });
-  }
-  if (!_.isPlainObject(stored) || !_.isPlainObject(sent)) return sent;
-  return {
-    ...sent,
-    ..._.pickBy(_.mapValues(stored, (value, name) => (
-      withHiddenKeys(value, served[name], sent[name], `${path}.${name}`, isOwnField)
-    )), (value) => value !== undefined),
-  };
-}
-
-/**
- * The changes to save on a record. An embedded object or a list is saved whole, as it was served:
- * the keys it holds that the user may not see are kept, since they came back empty.
- */
-export async function keepHiddenKeys(model, recordId, changes, user, timezone) {
-  const names = Object.keys(changes).filter((name) => _.isObject(changes[name])
-    && typesAt(model, name).some((type) => referencesBeneath(type).length));
-  if (!names.length) return changes;
-
-  const stored = await model.findById(recordId).lean().exec();
-  if (!stored) return changes;
-  const [served] = await redactCopies(model, [stored], user, { timezone });
-
-  const ownFields = new Set((schemaOfModel(model)?.fields ?? []).filter(utils.isToOneReference)
-    .map(({ field }) => Flattener.unflattenFieldName(field)));
-  return {
-    ...changes,
-    ..._.mapValues(_.pick(changes, names), (sent, name) => withHiddenKeys(
-      stored[name], served[name], sent, name, (path) => ownFields.has(path),
-    )),
-  };
 }

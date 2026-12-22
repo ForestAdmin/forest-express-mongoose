@@ -5,7 +5,8 @@ const ResourcesGetter = require('./resources-getter');
 const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const { isObjectId } = require('../utils/object-id');
-const { default: redactRelatedRecords, keepHiddenKeys } = require('./related-record-scopes');
+const { default: redactRelatedRecords } = require('./related-record-scopes');
+const { keepHiddenKeys, withoutHiddenKeys } = require('./hidden-keys-keeper');
 
 // MongoDB's code for a write a unique index refuses.
 const DUPLICATE_KEY_ERROR_CODE = 11000;
@@ -33,7 +34,7 @@ class ResourceUpdater {
     delete this._record._id;
 
     const flattenedFields = Flattener.getFlattenedFieldsName(schema.fields);
-    const changes = await keepHiddenKeys(
+    const { changes, putBack } = await keepHiddenKeys(
       this._model, recordId, this._record, this._user, this._params.timezone,
     );
 
@@ -50,7 +51,8 @@ class ResourceUpdater {
     let updatedRecord;
     try {
       updatedRecord = await query.lean().exec();
-    } catch (error) {
+    } catch (cause) {
+      const error = withoutHiddenKeys(cause, putBack);
       // A value its field refuses, or a unique index refuses, is the caller's error, answered
       // without an agent log.
       if (['ValidationError', 'CastError'].includes(error.name)

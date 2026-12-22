@@ -5,7 +5,9 @@ import { NoMatchingOperatorError, InvalidFiltersFormatError } from './errors';
 import utils from '../utils/schema';
 import Flattener from './flattener';
 import getScopedParams from '../utils/scopes';
-import { referenceOf, referencesBeneath, typesAt } from '../utils/held-references';
+import {
+  referenceOf, referencesBeneath, typesAt, typesBeneath,
+} from '../utils/held-references';
 
 const AGGREGATOR_OPERATORS = ['and', 'or'];
 
@@ -16,6 +18,8 @@ const warningFor = (collectionName, error) => (
 );
 
 const { FLATTEN_SEPARATOR } = Flattener;
+
+const MATCHES_NO_ROW = { field: '_id', operator: 'in', value: [] };
 
 // What a negated operator refuses.
 const NEGATED_OPERATORS = { not: 'equal', not_equal: 'equal', not_contains: 'contains' };
@@ -146,8 +150,8 @@ function FiltersParser(model, timezone, options, user) {
   const pathOf = (field) => Flattener.unflattenFieldName(this.formatField(field));
 
   const keyTypeAt = (path) => {
-    const type = model.schema?.path?.(path);
-    if (!referenceOf(type)) return null;
+    const type = typesAt(model, path).find(referenceOf);
+    if (!type) return null;
     const { instance } = type.caster?.instance ? type.caster : type;
     return instance === 'ObjectID' ? 'ObjectId' : instance;
   };
@@ -218,6 +222,9 @@ function FiltersParser(model, timezone, options, user) {
         return { $in: [null, ''] };
       case 'equal':
         return value === null ? null : parseFct(value);
+      // Only built here, for a list to hold none of many keys.
+      case 'not_in':
+        return { $nin: parseFct(value) };
       case 'in':
         return (Array.isArray(value))
           ? { $in: parseFct(value) }
@@ -309,12 +316,19 @@ function FiltersParser(model, timezone, options, user) {
     return resultCondition;
   };
 
-  // The fields along a path that hold a list, the last one included.
-  const listsAlong = (path) => {
+  // The fields along the path of a condition that hold a list, the last one included.
+  const listsAlong = (path, conditionField) => {
     const names = path.split('.');
+    const fieldAt = (prefix) => {
+      if (prefix === path) return conditionField;
+      const { field } = modelSchema.fields.find((declared) => (
+        `${prefix}.`.startsWith(`${Flattener.unflattenFieldName(declared.field)}.`)));
+      return [field, prefix.slice(Flattener.unflattenFieldName(field).length + 1)]
+        .filter(Boolean).join(':');
+    };
     return names.map((_name, index) => names.slice(0, index + 1).join('.'))
       .filter((prefix) => model.schema?.path?.(prefix)?.instance === 'Array')
-      .map((prefix) => prefix.replace('.', ':'));
+      .map(fieldAt);
   };
 
   // On a row holding several keys, a condition reads those of the related records the user may see
@@ -323,16 +337,30 @@ function FiltersParser(model, timezone, options, user) {
     const { field, operator, value } = condition;
     if (value === null && operator === 'equal') return condition;
 
-    const visible = { field, operator: 'in', value: await visibleKeysMatching(condition) };
     const refused = NEGATED_OPERATORS[operator];
+    // Compared with the whole list, as stored: only keys the user may see can be named.
+    if (Array.isArray(value) && [operator, refused].includes('equal')) {
+      const visibleKeys = value.length
+        ? await visibleKeysMatching({ field, operator: 'in', value }) : [];
+      const isVisible = _.difference(value.map(String), visibleKeys.map(String)).length === 0;
+      if (isVisible) return condition;
+      return refused ? { field: '_id', operator: 'present', value: null } : MATCHES_NO_ROW;
+    }
+
+    const visible = { field, operator: 'in', value: await visibleKeysMatching(condition) };
     if (!refused) return visible;
 
-    const refusedKeys = value === null
-      ? [null] : await visibleKeysMatching({ ...condition, operator: refused });
+    const isRefused = value === null
+      ? { field, operator: 'not_equal', value: null }
+      : {
+        field,
+        operator: 'not_in',
+        value: await visibleKeysMatching({ ...condition, operator: refused }),
+      };
     return {
       aggregator: 'and',
       conditions: [
-        ...refusedKeys.map((key) => ({ field, operator: 'not_equal', value: key })),
+        isRefused,
         {
           aggregator: 'or',
           conditions: [
@@ -354,7 +382,7 @@ function FiltersParser(model, timezone, options, user) {
     const scopes = await Promise.all(_.uniq(types.flatMap((type) => referencesBeneath(type)))
       .map((reference) => FiltersParser
         .relatedScopeCondition({ reference }, user, timezone, options)));
-    return scopes.some(Boolean) ? { field: '_id', operator: 'in', value: [] } : condition;
+    return scopes.some(Boolean) ? MATCHES_NO_ROW : condition;
   };
 
   // A condition on the reference itself reads the related record's key, so it matches what it
@@ -369,19 +397,26 @@ function FiltersParser(model, timezone, options, user) {
 
     const path = pathOf(condition.field);
     const types = typesAt(model, path);
-    const reference = declared.reference ?? (types.length === 1 ? referenceOf(types[0]) : null);
-    if (!reference) return this.restrictWholeValueCondition(condition, types);
+    // Several when it depends on the kind of embedded object.
+    const references = declared.reference
+      ? [declared.reference] : _.uniq(types.map(referenceOf).filter(Boolean));
+    if (!references.length) {
+      return this.restrictWholeValueCondition(condition, [...types, ...typesBeneath(model, path)]);
+    }
 
-    const field = { reference };
-    const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
-    if (!scope) return condition;
+    const scopes = await Promise.all(references.map((reference) => FiltersParser
+      .relatedScopeCondition({ reference }, user, timezone, options)));
+    if (!scopes.some(Boolean)) return condition;
 
     // The keys of the related records the user may see that a condition matches.
-    const visibleKeysMatching = async (keyCondition) => FiltersParser.relatedKeys(
-      field, { $and: [await this.queryOnRelatedKey(keyCondition, reference), scope] }, options,
-    );
+    const visibleKeysMatching = async (keyCondition) => (
+      await Promise.all(references.map(async (reference, index) => FiltersParser.relatedKeys(
+        { reference },
+        { $and: [await this.queryOnRelatedKey(keyCondition, reference), scopes[index] ?? {}] },
+        options,
+      )))).flat();
 
-    const lists = listsAlong(path);
+    const lists = listsAlong(path, condition.field);
     if (Array.isArray(declared.type) || lists.length) {
       return restrictKeysCondition(condition, lists, visibleKeysMatching);
     }
