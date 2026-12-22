@@ -1,10 +1,10 @@
-import { inspect } from 'util';
 import _ from 'lodash';
 import Interface from 'forest-express';
 import utils from '../utils/schema';
 import Flattener from './flattener';
 import FiltersParser from './filters-parser';
 import { isObjectId } from '../utils/object-id';
+import { isBinary, textOf } from '../utils/key-text';
 import {
   copyObject, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
@@ -130,22 +130,6 @@ function emptyPath(record, path, shown) {
   else storeAt(record, path, null);
   // Mongoose records the error of a setter that does not accept null, and keeps the value.
   if (!_.isNil(valueAt(record, path))) storeAt(record, path, null);
-}
-
-const WHOLE = { depth: null, maxArrayLength: null, maxStringLength: null };
-const isBinary = (value) => Buffer.isBuffer(value) || value?._bsontype === 'Binary';
-
-// Keys compare once written out, whatever values they hold: an object key, a binary key and any
-// other key never read alike.
-export function textOf(key) {
-  if (_.isPlainObject(key)) return `object:${inspect(key, WHOLE)}`;
-  if (isBinary(key)) {
-    const bytes = Buffer.isBuffer(key) ? key : key.buffer.subarray(0, key.position);
-    return `binary:${Buffer.from(bytes).toString('hex')}`;
-  }
-  // A date written out drops its milliseconds.
-  if (_.isDate(key)) return `date:${key.getTime()}`;
-  return `value:${String(key)}`;
 }
 
 // Whether the keys of a model may be objects, so that an object with no key may be one itself.

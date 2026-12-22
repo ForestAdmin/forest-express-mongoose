@@ -23,7 +23,6 @@ const embeddedSchemas = ({ schema }) => (schema ? [schema, ...kindsOf(schema)] :
 function schemasOf(schema, object) {
   // A list may hold null in place of an object.
   const kind = _.isObject(object) && valueAt(object, schema.options?.discriminatorKey ?? '__t');
-  if (!kind) return [schema];
   const own = kindsOf(schema).find(({ discriminatorMapping }) => (
     discriminatorMapping?.value === kind));
   return own ? [own] : [schema, ...kindsOf(schema)];
@@ -100,7 +99,11 @@ function findAt(type, path, record, add) {
   }
 
   const reference = referenceOf(type);
-  if (reference) {
+  if (reference && type.instance === 'Map') {
+    // Declared on the map itself, it is that of each of its values.
+    const names = value instanceof Map ? [...value.keys()] : Object.keys(value);
+    names.forEach((name) => add(`${path}.${name}`, reference));
+  } else if (reference) {
     add(path, reference);
   } else if (Array.isArray(value)) {
     value.forEach((element, index) => {
@@ -115,8 +118,10 @@ function findAt(type, path, record, add) {
   }
 }
 
-const joinedReferences = (schema) => (schema?.fields ?? []).filter(isJoinedReference)
-  .map(({ field, reference }) => [Flattener.unflattenFieldName(field), reference]);
+// A map declaring a reference holds one by value: it is read from the mongoose schema.
+const joinedReferences = (model, schema) => (schema?.fields ?? []).filter(isJoinedReference)
+  .map(({ field, reference }) => [Flattener.unflattenFieldName(field), reference])
+  .filter(([path]) => !typesAt(model, path).some(({ instance }) => instance === 'Map'));
 
 // A path the Forest schema declares has the reference named there. Another has several when it
 // depends on the kind of an object whose kind is unknown: each place is then `isShared`.
@@ -150,7 +155,7 @@ function placesOf(record, declared, find) {
  */
 export const heldReferences = (model, schema, record) => placesOf(
   record,
-  joinedReferences(schema),
+  joinedReferences(model, schema),
   (add) => {
     if (model.schema?.paths) findIn(schemasOf(model.schema, record), '', record, add);
   },
@@ -159,7 +164,7 @@ export const heldReferences = (model, schema, record) => placesOf(
 /** Likewise for a holder keeping, under `name`, a value read at `path` of the model's records. */
 export const referencesInValue = (model, schema, path, name, holder) => placesOf(
   holder,
-  joinedReferences(schema)
+  joinedReferences(model, schema)
     .filter(([joined]) => joined === path || joined.startsWith(`${path}.`))
     .map(([joined, reference]) => [`${name}${joined.slice(path.length)}`, reference]),
   (add) => {
