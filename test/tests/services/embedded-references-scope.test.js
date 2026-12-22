@@ -61,6 +61,8 @@ describe('service > scope of the references held by nested objects and several k
       Tagged: { target: { type: String, ref: 'ErTag' } },
       Scored: { score: { type: Number, ref: 'ErNumber' }, mix: { type: Number, ref: 'ErNumber' } },
       Named: { mix: { type: String, ref: 'ErTag' }, any: { type: String, ref: 'ErTag' } },
+      Sorted: { set: [{ type: String, ref: 'ErTag' }] },
+      Rated: { set: [{ type: Number, ref: 'ErNumber' }] },
       Loose: { any: { type: Schema.Types.Mixed, ref: 'ErPair' } },
       Owned: { target: ref, extra: { code } },
       Ranked: { score: { type: Number, ref: 'ErRank' } },
@@ -217,6 +219,16 @@ describe('service > scope of the references held by nested objects and several k
       ['one replaced by two, the first sharing a single value',
         [['x', 'a', 1, EVE]], [['x', 'new', 9, null], ['k', 'new2', 8, null]],
         [['new', null], ['new2', null]]],
+      ['the first removed, the others alike',
+        [['x', 'a', 1, EVE], ['x', 'v', 1, BOB], ['x', 'v', 1, EVE]],
+        [['x', 'v', 1, null], ['x', 'v', 1, null]], [['v', BOB], ['v', EVE]]],
+      ['one added before others alike',
+        [['x', 'v', 1, BOB], ['x', 'v', 1, EVE]],
+        [['y', 'new', 9, null], ['x', 'v', 1, null], ['x', 'v', 1, null]],
+        [['new', null], ['v', BOB], ['v', EVE]]],
+      ['one removed, one alike left further on',
+        [['x', 'v', 1, BOB], ['x', 'a', 2, BOB], ['x', 'v', 1, EVE]],
+        [['x', 'a', 2, null], ['x', 'v', 1, null]], [['a', BOB], ['v', EVE]]],
       ['one removed, the next emptied and given a value of it',
         [['x', 'a', 1, EVE], ['y', 'v', 2, CAROL]], [['x', 'v', 3, null]], [['v', null]]],
     ])('puts a hidden key back only where the request tells whose it is: %s', async (_name, before, sent, expected) => {
@@ -393,6 +405,16 @@ describe('service > scope of the references held by nested objects and several k
       await setAlice({ events: [{ kind: 'Named', mix: 'abc' }] });
 
       expect(await count('events:mix', 'in', 'other, abc')).toBe(1);
+    });
+
+    it('compares a whole list at a path several kinds share', async () => {
+      expect.assertions(3);
+      scopes = {};
+      await setAlice({ events: [{ kind: 'Sorted', set: ['abc', 'def'] }] });
+
+      expect(await count('events:set', 'equal', ['abc', 'def'])).toBe(1);
+      expect(await count('events:set', 'equal', ['abc'])).toBe(0);
+      expect(await count('events:set', 'not_equal', ['abc'])).toBe(5);
     });
 
     it('compares a list of dates', async () => {

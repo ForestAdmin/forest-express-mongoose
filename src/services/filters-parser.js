@@ -160,9 +160,12 @@ function FiltersParser(model, timezone, options, user) {
   const keyTypesAt = (path) => _.uniq(typesAt(model, path).filter(referenceOf).map(keyTypeOf));
 
   // A key written in a filter, as each of these types stores it.
-  const keysNamed = (value, keyTypes) => _.uniq(keyTypes
-    .map((type) => this.getParserForType(type)(value))
-    .filter((key) => !Number.isNaN(key)));
+  const keysNamed = (value, keyTypes) => _.uniqWith(keyTypes
+    .map((type) => {
+      const parse = this.getParserForType(type);
+      return Array.isArray(value) ? value.map((one) => parse(one)) : parse(value);
+    })
+    .filter((key) => !_.castArray(key).some(Number.isNaN)), _.isEqual);
 
   this.getParserForField = async (key) => {
     const [fieldName, subfieldName] = key.split(':');
@@ -209,7 +212,9 @@ function FiltersParser(model, timezone, options, user) {
     const keyTypes = keyTypesAt(pathOf(field));
     if (keyTypes.length > 1 && !_.isNil(value)) {
       const isText = operator === 'in' && typeof value === 'string';
-      const values = isText ? value.split(',').map((one) => one.trim()) : _.castArray(value);
+      const isWholeList = ['equal', 'not', 'not_equal'].includes(operator);
+      const written = isText ? value.split(',').map((one) => one.trim()) : value;
+      const values = isWholeList ? [written] : _.castArray(written);
       const keys = values.flatMap((one) => keysNamed(one, keyTypes));
       if (['in', 'equal'].includes(operator)) return { $in: keys };
       if (['not_in', 'not', 'not_equal'].includes(operator)) return { $nin: keys };
