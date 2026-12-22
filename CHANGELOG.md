@@ -1,3 +1,10 @@
+## [9.7.2](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.7.1...v9.7.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **filters:** make an "or" without conditions match no record ([#1145](https://github.com/ForestAdmin/forest-express-mongoose/issues/1145)) ([8161457](https://github.com/ForestAdmin/forest-express-mongoose/commit/8161457f31a65e0a9ca0b64159697553525212d8))
+
 ## [9.7.1](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.7.0...v9.7.1) (2026-12-21)
 
 
