@@ -92,10 +92,10 @@ describe('services > a scope on a smart field reached through a relation', () =>
   }
 
   it.each([
-    ['contains', [1]],
-    ['starts_with', [1]],
-    ['not_contains', [2]],
-  ])('gives the filter method the original value on %s', async (operator, expectedIds) => {
+    ['contains', /.*j\.doe.*/, [1]],
+    ['starts_with', /^j\.doe.*/, [1]],
+    ['not_contains', { $not: /.*j\.doe.*/ }, [2]],
+  ])('gives the filter method the original value on %s', async (operator, where, expectedIds) => {
     expect.assertions(2);
     getScopeForUser.mockResolvedValue({
       field: 'author:contact', operator, value: 'j\\.doe', unescapedValue: 'j.doe',
@@ -103,9 +103,10 @@ describe('services > a scope on a smart field reached through a relation', () =>
 
     const ids = await listIds();
 
-    expect(filter).toHaveBeenCalledWith(expect.objectContaining({
+    expect(filter).toHaveBeenCalledWith({
+      where,
       condition: { field: 'contact', operator, value: 'j.doe' },
-    }));
+    });
     expect(ids).toStrictEqual(expectedIds);
   });
 
@@ -117,9 +118,10 @@ describe('services > a scope on a smart field reached through a relation', () =>
 
     const ids = await listIds();
 
-    expect(filter).toHaveBeenCalledWith(expect.objectContaining({
+    expect(filter).toHaveBeenCalledWith({
+      where: { $not: /.*someone.*/ },
       condition: { field: 'contact', operator: 'not_contains', value: 'someone' },
-    }));
+    });
     expect(ids).toStrictEqual([1]);
   });
 });
