@@ -157,8 +157,10 @@ function FiltersParser(model, timezone, options, user) {
   };
 
   // The types of the keys a path holds: several when it depends on the kind of embedded object.
-  const keyTypesAt = (path) => _.uniq(typesAt(model, path)
-    .filter((type) => referencesOf(type).length).map(keyTypeOf));
+  const keyTypesAt = (path) => {
+    const types = typesAt(model, path);
+    return types.some((type) => referencesOf(type).length) ? _.uniq(types.map(keyTypeOf)) : [];
+  };
 
   // A key written in a filter, as each of these types stores it. One a type refuses may be that of
   // another.
@@ -457,13 +459,16 @@ function FiltersParser(model, timezone, options, user) {
     const path = pathOf(condition.field);
     const types = typesAt(model, path);
     // Several when it depends on the kind of embedded object.
-    const references = declared.reference
+    const named = declared.reference
       ? [declared.reference] : _.uniq(types.flatMap(referencesOf));
+    // Other kinds may hold a plain value there: none of a related record.
+    const references = named.length && !declared.reference
+      && types.some((type) => !referencesOf(type).length) ? [...named, null] : named;
     if (!references.length) {
       return this.restrictWholeValueCondition(condition, [...types, ...typesBeneath(model, path)]);
     }
 
-    const scopes = await Promise.all(references.map((reference) => FiltersParser
+    const scopes = await Promise.all(references.map((reference) => reference && FiltersParser
       .relatedScopeCondition({ reference }, user, timezone, options)));
     if (!scopes.some(Boolean)) return condition;
 
@@ -504,7 +509,7 @@ function FiltersParser(model, timezone, options, user) {
   // The keys stored at a path that may hold those of several collections.
   this.sharedKeysMatching = async (keyCondition, path, types, scopes, references) => {
     const queries = await Promise.all(references
-      .filter((reference) => utils.getReferenceModel(options, reference))
+      .filter((reference) => reference && utils.getReferenceModel(options, reference))
       .map((reference) => this.queryOnRelatedKey(keyCondition, reference)));
     if (!queries.length) return [];
     // A text may hold the key of a record stored under another type, which these are cast to.
@@ -522,7 +527,8 @@ function FiltersParser(model, timezone, options, user) {
       return { string: 'String', number: 'Number' }[typeof key];
     };
     const verdicts = await Promise.all(references.map(async (reference, index) => {
-      const keyTypes = types.filter((type) => referencesOf(type).includes(reference))
+      const keyTypes = types.filter((type) => (reference
+        ? referencesOf(type).includes(reference) : !referencesOf(type).length))
         .map(keyTypeOf);
       // Another type, such as Mixed, may hold any key.
       const isOfAnyType = _.difference(keyTypes, ['ObjectId', 'String', 'Number']).length > 0;

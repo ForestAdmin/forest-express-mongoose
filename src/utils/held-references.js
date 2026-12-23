@@ -1,55 +1,17 @@
 import _ from 'lodash';
-import Interface from 'forest-express';
 import { getReferencedModelName, isJoinedReference } from './schema';
 import Flattener from '../services/flattener';
 import { valueAt } from './mongoose-document';
-import { isObjectId } from './object-id';
 
 /*
  * The references a record holds, wherever they sit. The Forest schema names the ones a query joins;
  * the ones in embedded objects and lists are read from the mongoose schema, which knows them all.
  */
 
-/**
- * The references a mongoose path declares, or that its elements do, as `collection._id`. Declared
- * with a `refPath` or a function, it may be one to any collection.
- */
+/** The references a mongoose path declares, or that its elements do, as `collection._id`. */
 export function referencesOf(type) {
   const name = getReferencedModelName(type);
-  if (name) return [`${name}._id`];
-
-  const isAny = [type?.options, type?.caster?.options]
-    .some((options) => options?.refPath || typeof options?.ref === 'function');
-  return isAny ? Object.values(Interface.Schemas.schemas).filter(({ isVirtual }) => !isVirtual)
-    .map((schema) => `${schema.name}._id`) : [];
-}
-
-// Loaded through a reference that may be one to any collection, a record is of the one it was read
-// from. A key tells nothing of the sort.
-function referencesOfLoaded(type, path, record, references) {
-  const loaded = _.castArray(valueAt(record, path))
-    .filter((value) => _.isObject(value) && !isObjectId(value) && !_.isNil(value._id));
-  if (!loaded.length || references.length < 2) return references;
-
-  const { ref, refPath } = [type.options, type.caster?.options]
-    .find((options) => options?.refPath || options?.ref);
-  const names = path.split('.');
-  // The field a `refPath` names is beside the reference, in the same elements of the lists.
-  const nameBeside = (field) => {
-    const own = field.split('.');
-    const at = names.flatMap((name, index) => (/^\d+$/.test(name) ? [index] : []));
-    at.forEach((index) => own.splice(index, 0, names[index]));
-    return valueAt(record, own.join('.'));
-  };
-  const declared = _.attempt(() => {
-    if (!refPath) return ref.call(record, record);
-    return nameBeside(typeof refPath === 'function' ? refPath.call(record, record, path) : refPath);
-  });
-  const own = _.uniq(loaded.map((value) => {
-    const name = value.$__ ? value.constructor.modelName : declared?.modelName ?? declared;
-    return `${name}._id`;
-  }));
-  return own.every((reference) => references.includes(reference)) ? own : references;
+  return name ? [`${name}._id`] : [];
 }
 
 const kindsOf = (schema) => Object.values(schema.discriminators ?? {});
@@ -96,13 +58,12 @@ function typesBeneathIn(schema, path) {
   const beneath = Object.entries(schema?.paths ?? {})
     .filter(([name]) => name.startsWith(`${path}.`))
     .map(([name, type]) => [name.slice(path.length), type]);
-  return beneath.length ? beneath : inEmbedded(schema, path, typesBeneathIn);
+  return [...beneath, ...inEmbedded(schema, path, typesBeneathIn)];
 }
 
 function typesIn(schema, path) {
-  const type = schema?.path?.(path);
-  // Otherwise a path that only some kinds of embedded objects have.
-  return type ? [type] : inEmbedded(schema, path, typesIn);
+  // Some kinds of embedded objects may have the path alone, or declare it another way.
+  return _.compact([schema?.path?.(path), ...inEmbedded(schema, path, typesIn)]);
 }
 
 /** The mongoose types of a path of the model: several when it depends on the kind of object. */
@@ -126,14 +87,23 @@ function schemasAt(type, names) {
 }
 
 /**
- * What the object embedded at a place of a record tells its kind with, and what every kind has.
- * @returns {{ kindField: string, sharedFields: string[] }[]}
+ * What the object embedded at a place of a record tells its kind with, and the paths two kinds of
+ * it declare alike.
+ * @returns {{ kindField: string, sharedPaths: (one: any, other: any) => string[] }[]}
  */
 export const kindsAt = (model, path) => schemasAt(model, path.split('.'))
   .filter((schema) => kindsOf(schema).length)
   .map((schema) => ({
     kindField: schema.options?.discriminatorKey ?? '__t',
-    sharedFields: Object.keys(schema.paths).map((name) => name.split('.')[0]),
+    sharedPaths: (...kinds) => {
+      const [one, other] = kinds.map((kind) => kindsOf(schema)
+        .find(({ discriminatorMapping }) => discriminatorMapping?.value === kind) ?? schema);
+      return Object.keys(schema.paths).filter((name) => {
+        const [type, otherType] = [one.paths[name], other.paths[name]];
+        return type?.instance === otherType?.instance
+          && _.isEqual(referencesBeneath(type), referencesBeneath(otherType));
+      });
+    },
   }));
 
 /** The paths holding a list along a path of the model, itself included. */
@@ -156,8 +126,7 @@ function findIn(schemas, prefix, record, add) {
 function findAt(type, path, record, add) {
   const value = valueAt(record, path);
   const references = referencesOf(type);
-  const addAll = (place) => referencesOfLoaded(type, place, record, references)
-    .forEach((reference) => add(place, reference));
+  const addAll = (place) => references.forEach((reference) => add(place, reference));
   if (!type || !_.isObject(value)) {
     if (!_.isNil(value)) addAll(path);
     return;

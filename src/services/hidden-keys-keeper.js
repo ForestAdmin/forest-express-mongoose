@@ -94,7 +94,8 @@ function longestInOrder(pairs) {
 }
 
 /*
- * Pairs the elements of a list that have no id. In this order, an element sent is:
+ * Pairs the elements of a list that have no id. Where at most one of as many changed, each is the
+ * one at its place. Otherwise, in this order, an element sent is:
  * 1. one unchanged that no other is alike, or those alike: as many between two of those, or any
  *    when all are stored alike. When every element served came back, the list only gained or moved
  *    some: those alike are then paired wherever they are, the first ones when more were sent. Else
@@ -136,6 +137,26 @@ function pairByContent(stored, served, sent) {
     };
     return { served: gapsOf(from.length, 0), sent: gapsOf(to.length, 1) };
   };
+
+  // One stored with an id and sent without any may be new: it has to share a value with it.
+  const pairInPlace = (index, at) => {
+    const isIdDropped = hasId(served[index]) && !hasId(sent[at]);
+    if (!isIdDropped || from[index].filled.some((entry) => to[at].filled.includes(entry))) {
+      pairEdited(index, at);
+    }
+  };
+
+  if (from.length === to.length) {
+    const [changed, ...others] = [...from.keys()]
+      .filter((index) => !_.isEqual(from[index].filled, to[index].filled));
+    if (!others.length) {
+      from.forEach((_element, index) => index !== changed && pair(index, index));
+      // The others lost their ids too: the request leaves them out.
+      if (from.length > 1 && changed !== undefined) pairEdited(changed, changed);
+      else if (changed !== undefined) pairInPlace(changed, changed);
+      return pairs;
+    }
+  }
 
   const pairSame = (textIn) => {
     const [texts, sentTexts] = [from.map(textIn), to.map(textIn)];
@@ -185,13 +206,6 @@ function pairByContent(stored, served, sent) {
   const scores = likenesses(from, to);
   scores.filter(({ share, isClosest }) => isMore(share, 1 / 2) && isClosest)
     .forEach(({ index, at }) => pairEdited(index, at));
-
-  // One stored with an id and sent without any may be new: it has to share a value with it.
-  const isSharing = new Set(scores.map(({ index, at }) => `${index}:${at}`));
-  const pairInPlace = (index, at) => {
-    const isIdDropped = hasId(served[index]) && !hasId(sent[at]);
-    if (!isIdDropped || isSharing.has(`${index}:${at}`)) pairEdited(index, at);
-  };
 
   const gaps = gapsBetweenPaired();
   const freeByGap = _.groupBy([...free], (at) => gaps.sent[at]);
@@ -286,7 +300,10 @@ function withHiddenKeys(stored, served, sent, path, context) {
   const otherKind = sent && context.kindsAt(path).find(({ kindField }) => (
     sent[kindField] !== undefined
       && !_.isEqual(sent[kindField] ?? null, stored[kindField] ?? null)));
-  const kept = otherKind ? _.pick(stored, otherKind.sharedFields) : stored;
+  const kept = otherKind ? _.pick(
+    stored,
+    otherKind.sharedPaths(stored[otherKind.kindField], sent[otherKind.kindField]),
+  ) : stored;
   return {
     ...sent,
     ..._.omitBy(_.mapValues(kept, (value, name) => (
@@ -351,10 +368,11 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
 
 /**
  * The error of a refused save, without its message when that may write out a hidden key: one put
- * back, when the value refused is not the one sent, or another one of the unique index refusing it.
+ * back, when the value refused is not the one sent, or another one of the index refusing it.
+ * @param {boolean} context.isElement whether one element of a list is saved
  */
 export async function withoutHiddenKeys(error, sent, saved, {
-  model, recordId, user, timezone,
+  model, recordId, user, timezone, isElement = false,
 }) {
   if (!isRefusedSave(error)) return error;
 
@@ -362,7 +380,7 @@ export async function withoutHiddenKeys(error, sent, saved, {
     : Object.keys(error.errors ?? error.keyPattern ?? {});
   if (_.isEqual(sent, saved)) {
     if (!isDuplicateKey(error)) return error;
-    const others = refusedPaths.filter((path) => !_.has(sent, path));
+    const others = refusedPaths.filter((path) => isElement || !_.has(sent, path));
     // Old versions of MongoDB do not tell the fields of the index: it may be any.
     if (refusedPaths.length && !others.length) return error;
     // Along a list, the path of an index names no place.
@@ -376,7 +394,9 @@ export async function withoutHiddenKeys(error, sent, saved, {
   const isMissing = (path) => error.errors?.[path]?.kind === 'required';
   // Named without a place in a list, which counts the keys put back.
   const withoutPlace = (path) => path.replace(/\.\d+(\..*)?$/, '');
-  const isAsSent = (path) => _.has(sent, path) && _.isEqual(_.get(sent, path), _.get(saved, path));
+  // The path refused in an element does not tell where in it.
+  const isAsSent = (path) => !isElement && _.has(sent, path)
+    && _.isEqual(_.get(sent, path), _.get(saved, path));
   if (refusedPaths.length && refusedPaths
     .every((path) => isMissing(path) || isAsSent(withoutPlace(path)))) return error;
 

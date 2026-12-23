@@ -91,8 +91,7 @@ function SearchBuilder(model, opts, params, searchFields, user) {
             field.type[0].fields.forEach((subField) => {
               const query = {};
               if (subField.type === 'String'
-                && !utils.getReferencedModelName(value.schema.path(subField.field))
-                && !referencesHidingRecords.has(`${key}.${subField.field}`)) {
+                && !utils.getReferencedModelName(value.schema.path(subField.field))) {
                 query[subField.field] = searchRegexp;
                 elemMatch.$elemMatch.$or.push(query);
               } else if (subField.type === 'Number'
