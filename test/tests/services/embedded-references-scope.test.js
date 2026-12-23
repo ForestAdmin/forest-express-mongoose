@@ -32,6 +32,7 @@ describe('service > scope of the references held by nested objects and several k
     const ref = { type: 'ObjectId', ref: 'ErClient' };
     const code = { type: String, ref: 'ErCode' };
     const withoutId = { _id: false };
+    const note = new Schema({ on: String, body: { text: String } }, { _id: false, discriminatorKey: 'kind' });
     const event = new Schema({ label: String, by: ref }, { discriminatorKey: 'kind', _id: false });
     const clientSchema = new Schema({
       name: String,
@@ -60,15 +61,15 @@ describe('service > scope of the references held by nested objects and several k
       spots: { type: Map, of: event },
       grid: [[ref]],
       teams: { type: Map, of: [ref] },
-      about: { type: Schema.Types.ObjectId, refPath: 'aboutModel' },
-      aboutModel: String,
-      aboutText: { type: String, refPath: 'aboutModel' },
-      links: [{ on: { type: String, refPath: 'links.model' }, model: String }],
-      chosen: [{ type: Schema.Types.ObjectId, ref: () => 'ErClient' }],
+      notes: [note],
     });
     clientSchema.pre('findOne', function leaveOut() { if (isLeftOutByHook) this.where({ name: 'nobody' }); });
     clientSchema.pre('findOneAndUpdate', () => { if (hookError) throw hookError; });
     Client = mongoose.model('ErClient', clientSchema, 'er_clients');
+    Object.entries({
+      Linked: { on: { type: String, ref: 'ErClient' }, body: { owner: ref } },
+      Labelled: { on: { type: String, ref: 'ErTag' }, body: { owner: String } },
+    }).forEach(([kind, fields]) => Client.schema.path('notes').discriminator(kind, new Schema(fields, withoutId)));
     const events = Client.schema.path('events');
     Object.entries({
       Tagged: { target: { type: String, ref: 'ErTag' } },
@@ -359,6 +360,23 @@ describe('service > scope of the references held by nested objects and several k
       expect(await update({ quantity: 'many' })).toContain('many');
     });
 
+    it('does not write the hidden key of the record in the refusal of an element', async () => {
+      expect.assertions(2);
+      await setAlice({ friends: [BOB], lines: [{ quantity: 1 }] });
+      const refused = Object.assign(new Error(`dup key: { friends: ObjectId('${BOB}') }`), {
+        code: 11000, keyPattern: { friends: 1, 'lines.quantity': 1 },
+      });
+      hookError = refused;
+
+      const { message } = await new EmbeddedDocumentUpdater(
+        Client, { timezone, recordId: ALICE, recordIndex: '0' }, 'lines', { friends: 'f', quantity: 2 }, user,
+      ).perform().catch((error) => error);
+      hookError = null;
+
+      expect(message).not.toContain(BOB);
+      expect(message).toBe('The value of "friends, lines.quantity" is not valid.');
+    });
+
     it('keeps the hidden keys of a list of several kinds of objects', async () => {
       expect.assertions(1);
       const events = [{ kind: 'Owned', target: BOB }, { kind: 'Scored', score: 1 }, { kind: 'Tagged', target: 'x' }];
@@ -479,6 +497,33 @@ describe('service > scope of the references held by nested objects and several k
       await save({ lines: [{ ...sent, owner: null }] });
 
       expect((await storedAt('lines'))[0].owner).toBe(owner);
+    });
+
+    it.each([
+      ['one edited to read as the next', 'x/B y/E y/E', 'x x y', [BOB, EVE, EVE]],
+      ['one edited to read as another', 'x/B y/B x/E', 'y y x', [BOB, BOB, EVE]],
+    ])('leaves each hidden key at its place when a single element changed: %s', async (_name, before, sent, owners) => {
+      expect.assertions(1);
+      const steps = before.split(' ').map((step) => step.split('/'))
+        .map(([label, owner]) => ({ label, owner: { B: BOB, E: EVE }[owner] }));
+      await setAlice({ steps });
+
+      await save({ steps: sent.split(' ').map((label) => ({ label, owner: null })) });
+
+      expect((await storedAt('steps')).map(({ owner }) => owner)).toStrictEqual(owners);
+    });
+
+    it('follows an element sent without its id that shares what every other holds', async () => {
+      expect.assertions(1);
+      const lines = [[1, BOB], [2, EVE], [3, BOB]].map(([quantity, owner], index) => ({
+        _id: new mongoose.Types.ObjectId(`${ALICE.slice(0, -1)}${index}`), quantity, note: 'same', owner: new mongoose.Types.ObjectId(owner),
+      }));
+      await Client.collection
+        .updateOne({ _id: new mongoose.Types.ObjectId(ALICE) }, { $set: { lines } });
+
+      await save({ lines: [7, 8, 3].map((quantity) => ({ quantity, note: 'same', owner: null })) });
+
+      expect((await storedAt('lines')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE, BOB]);
     });
 
     it('follows elements whose ids are objects', async () => {
@@ -798,84 +843,29 @@ describe('service > scope of the references held by nested objects and several k
     expect(json(alice.roles)).toStrictEqual({ boss: null, peer: expect.objectContaining({ name: 'Carol' }) });
   });
 
-  describe('when a key may be one of any collection', () => {
-    it('matches no row by a hidden key held as a text', async () => {
-      expect.assertions(6);
-      await setAlice({ aboutText: BOB });
-
-      expect(await count('aboutText', 'equal', BOB)).toBe(0);
-      expect(await count('aboutText', 'in', [BOB])).toBe(0);
-      expect(await count('aboutText', 'starts_with', BOB.slice(0, 5))).toBe(0);
-      expect(await count('aboutText', 'present', null)).toBe(0);
-
-      await setAlice({ aboutText: CAROL });
-
-      expect(await count('aboutText', 'equal', CAROL)).toBe(1);
-      expect(await count('aboutText', 'present', null)).toBe(1);
-    });
-
-    it('matches a visible key held as a text where every record has an ObjectId', async () => {
-      expect.assertions(2);
-      const { schemas } = Interface.Schemas;
-      Interface.Schemas.schemas = { ErClient: schemas.ErClient, ErOrder: schemas.ErOrder };
-      await setAlice({ aboutText: CAROL });
-
-      const counts = [await count('aboutText', 'equal', CAROL), await count('aboutText', 'in', [CAROL])];
-      await setAlice({ aboutText: BOB });
-      const hidden = await count('aboutText', 'equal', BOB);
-      Interface.Schemas.schemas = schemas;
-
-      expect(counts).toStrictEqual([1, 1]);
-      expect(hidden).toBe(0);
-    });
-
+  describe('when a kind declares as a key what others hold as a text', () => {
     it.each([
-      ['plain', true], ['as documents', false],
-    ])('leaves out the hidden keys of the records it loads, read %s', async (_name, isLean) => {
+      ['hidden', { kind: 'Linked', on: BOB }, BOB, 0],
+      ['visible', { kind: 'Linked', on: CAROL }, CAROL, 1],
+      ['of another collection', { kind: 'Labelled', on: 'x' }, 'x', 1],
+      ['plain', { on: 'text' }, 'text', 1],
+    ])('matches it as it is served: %s', async (_name, note, value, expected) => {
       expect.assertions(4);
-      await Client.updateOne({ _id: CAROL }, { meta: { owner: BOB }, friends: [BOB, DAVE] });
-      await setAlice({
-        about: CAROL, aboutModel: 'ErClient', links: [{ on: CAROL, model: 'ErClient' }], chosen: [CAROL],
-      });
-      const record = await Client.findById(ALICE).populate(['about', 'links.on', 'chosen'])
-        .lean(isLean);
+      await setAlice({ notes: [note] });
 
-      const [served] = json(await redactCopies(Client, [record], user, { timezone }));
-
-      [served.about, served.links[0].on, served.chosen[0]].forEach((loaded) => {
-        expect(loaded).toMatchObject({ _id: CAROL, meta: { owner: null }, friends: [DAVE] });
-      });
-      expect(served.about.name).toBe('Carol');
+      expect(await count('notes:on', 'equal', value)).toBe(expected);
+      expect(await count('notes:on', 'in', [value])).toBe(expected);
+      expect(await count('notes:on', 'starts_with', value.slice(0, 3))).toBe(expected);
+      expect(await count('notes:on', 'present', null)).toBe(expected);
     });
 
-    it('searches those of a list of objects when no scope hides any', async () => {
-      expect.assertions(2);
-      await setAlice({ links: [{ on: 'zebra', model: 'ErTag' }] });
-      const search = () => new ResourcesGetter(Client, null, {
-        timezone, search: 'zebra', searchExtended: '1',
-      }, user).count();
+    it('does not put a hidden key back under a text of the kind it is given', async () => {
+      expect.assertions(1);
+      await setAlice({ notes: [{ kind: 'Linked', body: { text: 'a', owner: BOB } }] });
 
-      expect(await search()).toBe(0);
+      await save({ notes: [{ kind: 'Labelled', body: { text: 'b', owner: null } }] });
 
-      scopes = {};
-
-      expect(await search()).toBe(1);
-    });
-
-    it.each([['about', BOB, CAROL], ['chosen', [BOB], [CAROL]]])('serves %s only to who may see its record', async (field, hidden, visible) => {
-      expect.assertions(4);
-      const list = async () => json((await new ResourcesGetter(Client, null, {
-        timezone, fields: { ErClient: `_id,name,${field}` }, page: { number: 1, size: 15 }, sort: 'name',
-      }, user).perform())[0][0])[field];
-      await setAlice({ [field]: hidden });
-
-      expect(await list()).toStrictEqual(Array.isArray(hidden) ? [] : null);
-      expect(await count(field, 'equal', BOB)).toBe(0);
-
-      await setAlice({ [field]: visible });
-
-      expect(await list()).toStrictEqual(visible);
-      expect(await count(field, 'equal', CAROL)).toBe(1);
+      expect(await storedAt('notes')).toStrictEqual([{ kind: 'Labelled', body: { text: 'b', owner: null } }]);
     });
   });
 
