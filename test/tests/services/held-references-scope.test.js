@@ -9,7 +9,7 @@ import ResourceUpdater from '../../../src/services/resource-updater';
 import HasManyGetter from '../../../src/services/has-many-getter';
 import PieStatGetter from '../../../src/services/pie-stat-getter';
 import { redactCopies } from '../../../src/services/related-record-scopes';
-import { referenceOf } from '../../../src/utils/held-references';
+import { referencesOf } from '../../../src/utils/held-references';
 
 const { ObjectId } = mongoose.Types;
 const user = { renderingId: 1, id: 7 };
@@ -605,8 +605,8 @@ describe('service > scope of the references a record holds in lists and embedded
 
     expect([referenceIn('author'), referenceIn('readers')])
       .toStrictEqual(['HrClient._id', 'HrClient._id']);
-    expect(['author', 'readers'].map((name) => referenceOf(Note.schema.path(name))))
-      .toStrictEqual(['HrClient._id', 'HrClient._id']);
+    expect(['author', 'readers'].map((name) => referencesOf(Note.schema.path(name))))
+      .toStrictEqual([['HrClient._id'], ['HrClient._id']]);
   });
 
   describe('when saving a record served without its hidden keys', () => {
@@ -716,12 +716,7 @@ describe('service > scope of the references a record holds in lists and embedded
     it('stores a key once when the scope can no longer be checked', async () => {
       expect.assertions(1);
       const { meta } = json(await getAlice());
-      Interface.scopeManager.getScopeForUser.mockImplementation(async (_user, name) => {
-        if (name === 'HrClient' && _user === null) return null;
-        if (name === 'HrCode') return null;
-        throw new Error('no rendering');
-      });
-      jest.spyOn(ResourceUpdater.prototype, '_isAllowed').mockResolvedValue(true);
+      Interface.scopeManager.scopeAppliesToRelatedRecords.mockRejectedValue(new Error('no rendering'));
 
       await save({ meta });
 

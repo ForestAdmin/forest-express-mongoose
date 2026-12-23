@@ -4,7 +4,11 @@ import Flattener from './flattener';
 import { redactCopies } from './related-record-scopes';
 import utils from '../utils/schema';
 import { textOf } from '../utils/key-text';
-import { referencesBeneath, typesAt, typesBeneath } from '../utils/held-references';
+import {
+  kindFieldsAt, referencesBeneath, typesAt, typesBeneath,
+} from '../utils/held-references';
+import { valueAt } from '../utils/mongoose-document';
+import { isDuplicateKey, isRefusedSave } from './errors';
 
 /*
  * An embedded object or a list is saved whole, as it was served. The keys it holds that the user
@@ -92,7 +96,9 @@ function longestInOrder(pairs) {
 
 /*
  * Pairs the elements of a list that have no id. In this order, an element sent is:
- * 1. one unchanged that no other is alike, or as many alike sent as served between two of those;
+ * 1. one unchanged that no other is alike, or those alike: any when all hold the same keys, else
+ *    those between two of those, unless some were removed. The first ones served are paired when
+ *    more were sent, since nothing tells those sent apart;
  * 2. the one most of whose values it shares, when no other comes as close;
  * 3. one edited in place, when as many were sent as served between two paired ones;
  * 4. the only one there with the same fields filled, when it is not closer to another.
@@ -134,21 +140,44 @@ function pairByContent(stored, served, sent) {
   const pairSame = (textIn) => {
     const [texts, sentTexts] = [from.map(textIn), to.map(textIn)];
     const places = _.groupBy([...to.keys()], (at) => sentTexts[at]);
-    Object.entries(_.groupBy([...from.keys()], (index) => texts[index]))
-      .forEach(([text, indexes]) => {
-        const alikeSent = places[text] ?? [];
-        if (indexes.length === 1 && alikeSent.length === 1) pair(indexes[0], alikeSent[0]);
-      });
+    const servedByText = _.groupBy([...from.keys()], (index) => texts[index]);
+    Object.entries(servedByText).forEach(([text, indexes]) => {
+      const alikeSent = places[text] ?? [];
+      if (indexes.length === 1 && alikeSent.length === 1) pair(indexes[0], alikeSent[0]);
+    });
+
+    const pairInOrder = (alike, alikeSent) => alikeSent.slice(0, alike.length)
+      .forEach((at, rank) => pair(alike[rank], at));
+    const isSameStored = (alike) => (
+      _.uniqBy(alike, (index) => JSON.stringify(stored[index])).length === 1);
+    const isSameSent = (alikeSent) => _.uniqBy(alikeSent, (at) => to[at].whole).length === 1;
 
     // Elements alike are told apart by the ones they are between.
     const gaps = gapsBetweenPaired();
-    const sentGroups = _.groupBy([...free], (at) => `${gaps.sent[at]}:${sentTexts[at]}`);
-    const groups = _.groupBy([...left], (index) => `${gaps.served[index]}:${texts[index]}`);
-    Object.entries(groups).forEach(([group, alike]) => {
-      const alikeSent = sentGroups[group] ?? [];
-      const isSame = () => _.uniqBy(alike, (index) => JSON.stringify(stored[index])).length === 1;
-      if (alike.length === alikeSent.length || (alike.length > alikeSent.length && isSame())) {
-        alikeSent.forEach((at, rank) => pair(alike[rank], at));
+    const [leftIn, freeIn] = [_.countBy([...left], (index) => gaps.served[index]),
+      _.countBy([...free], (at) => gaps.sent[at])];
+    // With as many sent as served there, one was edited to read as another.
+    const isAdded = (gap) => freeIn[gap] > (leftIn[gap] ?? 0);
+    const sentByText = _.groupBy([...free], (at) => sentTexts[at]);
+    Object.entries(_.groupBy([...left], (index) => texts[index])).forEach(([text, alike]) => {
+      const alikeSent = sentByText[text] ?? [];
+      const sentGroups = _.groupBy(alikeSent, (at) => gaps.sent[at]);
+      const groups = Object.entries(_.groupBy(alike, (index) => gaps.served[index]))
+        .map(([gap, oneGap]) => ({ gap, from: oneGap, to: sentGroups[gap] ?? [] }));
+      const isNoneRemoved = groups.every((group) => group.from.length <= group.to.length);
+
+      groups.forEach((group) => {
+        const isTold = group.from.length > group.to.length
+          ? isSameStored(group.from)
+          : isNoneRemoved && isAdded(group.gap) && isSameSent(group.to);
+        if (group.from.length === group.to.length || isTold) pairInOrder(group.from, group.to);
+      });
+      // One moved past others alike is any of those holding the same keys.
+      if (isSameStored(servedByText[text])
+        && (alikeSent.length <= alike.length || Object.keys(sentGroups).every(isAdded))) {
+        pairInOrder(
+          alike.filter((index) => left.has(index)), alikeSent.filter((at) => free.has(at)),
+        );
       }
     });
   };
@@ -226,6 +255,7 @@ function withHiddenListKeys(stored, served, sent) {
  * @param {(path: string) => boolean} context.isOwnField whether a path is a field the user empties
  * by itself
  * @param {(path: string) => boolean} context.isSavedAlone whether a path left out is left as stored
+ * @param {(path: string) => string[]} context.kindFieldsAt the fields telling the kind of an object
  */
 function withHiddenKeys(stored, served, sent, path, context) {
   if (_.isEqual(stored, served) || context.isOwnField(path)) return sent;
@@ -247,12 +277,24 @@ function withHiddenKeys(stored, served, sent, path, context) {
     });
   }
   if (!_.isPlainObject(stored) || !_.isPlainObject(sent ?? {}) || sent === null) return sent;
+  // An object of another kind has other fields, though some may have the same name.
+  if (sent && context.kindFieldsAt(path).some((name) => (
+    sent[name] !== undefined && !_.isEqual(sent[name], stored[name])))) return sent;
   return {
     ...sent,
     ..._.omitBy(_.mapValues(stored, (value, name) => (
       withHiddenKeys(value, served[name], sent?.[name], `${path}.${name}`, context)
     )), _.isUndefined),
   };
+}
+
+// A record as stored and as served. Read as the scope of a save is, without the hooks of `find`,
+// which may leave out a record the save still changes.
+async function readRecord(model, recordId, user, timezone) {
+  const [stored] = await model
+    .aggregate([{ $match: { _id: model.schema.path('_id').cast(recordId) } }]);
+  const [served] = stored ? await redactCopies(model, [stored], user, { timezone }) : [];
+  return { stored, served };
 }
 
 /** The changes to save on a record, with the keys the user may not see put back in them. */
@@ -268,14 +310,14 @@ export async function keepHiddenKeys(model, recordId, changes, user, timezone) {
   const saved = names.filter((name) => !ownFields.has(name));
   if (!saved.length) return changes;
 
-  const stored = await model.findById(recordId).lean().exec();
+  const { stored, served } = await readRecord(model, recordId, user, timezone);
   if (!stored) return changes;
-  const [served] = await redactCopies(model, [stored], user, { timezone });
 
   const flattened = Flattener.getFlattenedFieldsName(fields).map(Flattener.unflattenFieldName);
   const context = {
     isOwnField: (path) => ownFields.has(path),
     isSavedAlone: (path) => flattened.some((field) => `${field}.`.startsWith(`${path}.`)),
+    kindFieldsAt: (path) => kindFieldsAt(model, path),
   };
   return {
     ...changes,
@@ -284,20 +326,40 @@ export async function keepHiddenKeys(model, recordId, changes, user, timezone) {
   };
 }
 
-// MongoDB's code for a write a unique index refuses.
-const DUPLICATE_KEY_ERROR_CODE = 11000;
+/** Likewise for the changes to save on one element of a list, each attribute being saved alone. */
+export async function keepHiddenElementKeys(model, recordId, path, changes, user, timezone) {
+  const { stored, served } = await readRecord(model, recordId, user, timezone);
+  const element = stored && valueAt(stored, path);
+  if (!_.isPlainObject(element)) return changes;
+
+  const context = {
+    isOwnField: () => false,
+    isSavedAlone: () => false,
+    kindFieldsAt: (place) => kindFieldsAt(model, place),
+  };
+  const kept = withHiddenKeys(element, valueAt(served, path), changes, path, context);
+  return _.pick(kept, Object.keys(changes));
+}
 
 /**
- * The error of a refused save, without its message when that may write out keys put back: when the
- * value refused is not the one sent.
+ * The error of a refused save, without its message when that may write out a hidden key: one put
+ * back, when the value refused is not the one sent, or another one of the unique index refusing it.
  */
-export function withoutHiddenKeys(error, sent, saved) {
-  const isRefusal = ['ValidationError', 'CastError'].includes(error.name)
-    || error.code === DUPLICATE_KEY_ERROR_CODE;
-  if (!isRefusal || _.isEqual(sent, saved)) return error;
+export async function withoutHiddenKeys(error, sent, saved, {
+  model, recordId, user, timezone,
+}) {
+  if (!isRefusedSave(error)) return error;
 
   const refusedPaths = error.path ? [error.path]
     : Object.keys(error.errors ?? error.keyPattern ?? {});
+  if (_.isEqual(sent, saved)) {
+    const others = isDuplicateKey(error) ? refusedPaths.filter((path) => !_.has(sent, path)) : [];
+    if (!others.length) return error;
+    const { stored, served } = await readRecord(model, recordId, user, timezone);
+    // Along a list, the path of an index names no place.
+    const names = others.map((path) => path.split('.')[0]);
+    if (_.isEqual(_.pick(stored, names), _.pick(served, names))) return error;
+  }
   const isMissing = (path) => error.errors?.[path]?.kind === 'required';
   // Named without a place in a list, which counts the keys put back.
   const withoutPlace = (path) => path.replace(/\.\d+(\..*)?$/, '');

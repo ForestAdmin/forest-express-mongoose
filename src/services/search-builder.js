@@ -3,7 +3,7 @@ const Interface = require('forest-express');
 const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const FiltersParser = require('./filters-parser');
-const { referenceOf } = require('../utils/held-references');
+const { referencesOf } = require('../utils/held-references');
 
 const { MATCHES_NOTHING } = FiltersParser;
 
@@ -25,9 +25,9 @@ function SearchBuilder(model, opts, params, searchFields, user) {
         [Flattener.unflattenFieldName(field), reference])),
       // Those of embedded objects, which are no field of their own.
       ...Object.entries(model.schema.paths).flatMap(([path, type]) => [
-        [path, referenceOf(type)],
-        ...Object.entries(type.schema?.paths ?? {})
-          .map(([name, held]) => [`${path}.${name}`, referenceOf(held)]),
+        ...referencesOf(type).map((reference) => [path, reference]),
+        ...Object.entries(type.schema?.paths ?? {}).flatMap(([name, held]) => (
+          referencesOf(held).map((reference) => [`${path}.${name}`, reference]))),
       ]),
     ].filter(([, reference]) => reference);
     const hiding = await Promise.all(_.uniq(references.map(([, reference]) => reference))
@@ -91,7 +91,7 @@ function SearchBuilder(model, opts, params, searchFields, user) {
             field.type[0].fields.forEach((subField) => {
               const query = {};
               if (subField.type === 'String'
-                && !referenceOf(value.schema.path(subField.field))) {
+                && !referencesOf(value.schema.path(subField.field)).length) {
                 query[subField.field] = searchRegexp;
                 elemMatch.$elemMatch.$or.push(query);
               } else if (subField.type === 'Number'

@@ -1,4 +1,5 @@
 import _ from 'lodash';
+import Interface from 'forest-express';
 import { getReferencedModelName, isJoinedReference } from './schema';
 import Flattener from '../services/flattener';
 import { valueAt } from './mongoose-document';
@@ -8,10 +9,18 @@ import { valueAt } from './mongoose-document';
  * the ones in embedded objects and lists are read from the mongoose schema, which knows them all.
  */
 
-/** The reference a mongoose path declares, or that its elements do, as `collection._id`. */
-export function referenceOf(type) {
+/**
+ * The references a mongoose path declares, or that its elements do, as `collection._id`. Declared
+ * with a `refPath` or a function, it may be one to any collection.
+ */
+export function referencesOf(type) {
   const name = getReferencedModelName(type);
-  return name ? `${name}._id` : null;
+  if (name) return [`${name}._id`];
+
+  const isAny = [type?.options, type?.caster?.options]
+    .some((options) => options?.refPath || typeof options?.ref === 'function');
+  return isAny ? Object.values(Interface.Schemas.schemas).filter(({ isVirtual }) => !isVirtual)
+    .map((schema) => `${schema.name}._id`) : [];
 }
 
 const kindsOf = (schema) => Object.values(schema.discriminators ?? {});
@@ -33,8 +42,8 @@ const elementTypeOf = (type) => (type.instance === 'Map' ? type.$__schemaType : 
 /** Every reference declared at a mongoose path or anywhere beneath it. */
 export function referencesBeneath(type, seen = new Set()) {
   if (!type?.instance) return [];
-  const reference = referenceOf(type);
-  if (reference) return [reference];
+  const references = referencesOf(type);
+  if (references.length) return references;
 
   const schemas = embeddedSchemas(type).filter((schema) => !seen.has(schema));
   schemas.forEach((schema) => seen.add(schema));
@@ -74,6 +83,24 @@ export const typesAt = (model, path) => _.uniq(typesIn(model.schema, path));
 export const typesBeneath = (model, path) => _.uniq(typesBeneathIn(model.schema, path)
   .map(([, type]) => type));
 
+// The schemas of the object held at the end of names, places in lists and names in maps included.
+function schemasAt(type, names) {
+  if (['Array', 'Map'].includes(type?.instance)) {
+    const element = type.instance === 'Array' && type.schema
+      ? { schema: type.schema } : elementTypeOf(type);
+    return names.length ? schemasAt(element, names.slice(1)) : [];
+  }
+  if (!type?.schema) return [];
+  if (!names.length) return [type.schema];
+  return embeddedSchemas(type).flatMap((schema) => names.flatMap((_name, index) => (
+    schemasAt(schema.paths[names.slice(0, index + 1).join('.')], names.slice(index + 1)))));
+}
+
+/** The fields telling the kind of the object embedded at a place of a record. */
+export const kindFieldsAt = (model, path) => _.uniq(schemasAt(model, path.split('.'))
+  .filter((schema) => kindsOf(schema).length)
+  .map((schema) => schema.options?.discriminatorKey ?? '__t'));
+
 /** The paths holding a list along a path of the model, itself included. */
 export const listsAlong = (model, path) => path.split('.')
   .map((_name, index, names) => names.slice(0, index + 1).join('.'))
@@ -93,18 +120,19 @@ function findIn(schemas, prefix, record, add) {
 
 function findAt(type, path, record, add) {
   const value = valueAt(record, path);
+  const references = referencesOf(type);
+  const addAll = (place) => references.forEach((reference) => add(place, reference));
   if (!type || !_.isObject(value)) {
-    if (!_.isNil(value) && referenceOf(type)) add(path, referenceOf(type));
+    if (!_.isNil(value)) addAll(path);
     return;
   }
 
-  const reference = referenceOf(type);
-  if (reference && type.instance === 'Map') {
+  if (references.length && type.instance === 'Map') {
     // Declared on the map itself, it is that of each of its values.
     const names = value instanceof Map ? [...value.keys()] : Object.keys(value);
-    names.forEach((name) => add(`${path}.${name}`, reference));
-  } else if (reference) {
-    add(path, reference);
+    names.forEach((name) => addAll(`${path}.${name}`));
+  } else if (references.length) {
+    addAll(path);
   } else if (Array.isArray(value)) {
     value.forEach((element, index) => {
       if (type.schema) findIn(schemasOf(type.schema, element), `${path}.${index}.`, record, add);

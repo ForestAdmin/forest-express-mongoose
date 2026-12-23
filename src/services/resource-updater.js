@@ -7,9 +7,7 @@ const Flattener = require('./flattener');
 const { isObjectId } = require('../utils/object-id');
 const { default: redactRelatedRecords } = require('./related-record-scopes');
 const { keepHiddenKeys, withoutHiddenKeys } = require('./hidden-keys-keeper');
-
-// MongoDB's code for a write a unique index refuses.
-const DUPLICATE_KEY_ERROR_CODE = 11000;
+const { isRefusedSave } = require('./errors');
 
 class ResourceUpdater {
   constructor(model, params, record, user, { redactRelatedRecords: redact = true } = {}) {
@@ -52,11 +50,11 @@ class ResourceUpdater {
     try {
       updatedRecord = await query.lean().exec();
     } catch (cause) {
-      const error = withoutHiddenKeys(cause, this._record, changes);
-      // A value its field refuses, or a unique index refuses, is the caller's error, answered
-      // without an agent log.
-      if (['ValidationError', 'CastError'].includes(error.name)
-        || error.code === DUPLICATE_KEY_ERROR_CODE) throw error;
+      const error = await withoutHiddenKeys(cause, this._record, changes, {
+        model: this._model, recordId, user: this._user, timezone: this._params.timezone,
+      });
+      // Answered without an agent log.
+      if (isRefusedSave(error)) throw error;
       Interface.logger.error(`Cannot update the ${modelName} #${recordId} because of an unexpected issue: ${error}`);
       throw error;
     }

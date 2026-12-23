@@ -49,6 +49,10 @@ function setChild(holder, name, value) {
 /** The value a record holds at a path, as stored: the getters of a schema are not run. */
 export const valueAt = (record, path) => namesOf(record, path).reduce(childOf, record);
 
+/** Whether a path of a record goes through a map. */
+export const isInMap = (record, path) => namesOf(record, path).slice(0, -1)
+  .some((_name, index, names) => names.slice(0, index + 1).reduce(childOf, record) instanceof Map);
+
 /** Stores a value in the record given, at a path it holds, without running setters. */
 export function storeAt(record, path, value) {
   const names = namesOf(record, path);

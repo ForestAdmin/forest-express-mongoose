@@ -6,7 +6,7 @@ import FiltersParser from './filters-parser';
 import { isObjectId } from '../utils/object-id';
 import { isBinary, textOf } from '../utils/key-text';
 import {
-  copyObject, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
+  copyObject, isInMap, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
 import { heldReferences, listsAlong, referencesInValue } from '../utils/held-references';
 
@@ -30,9 +30,8 @@ export async function visibleRelatedKeys(field, user, timezone, options, amongKe
 
 // The keys that are those of a record, among the ones given. All of them when that cannot be read.
 async function existingRelatedKeys(field, options, keys) {
-  if (!utils.getReferenceModel(options, field.reference)) return keys;
   try {
-    return await FiltersParser.relatedKeysAmong(field, {}, keys, options);
+    return await FiltersParser.existingKeysAmong(field, keys, options);
   } catch {
     return keys;
   }
@@ -126,8 +125,9 @@ function emptyPath(record, path, shown) {
     storeAt(record, path, shown);
     return;
   }
-  // An immutable reference keeps its loaded value on a saved document unless told otherwise.
-  if (typeof record.set === 'function') record.set(path, null, { overwriteImmutable: true });
+  // An immutable reference keeps its loaded value on a saved document unless told otherwise. A map
+  // declaring the reference itself fails to set one.
+  if (typeof record.set === 'function' && !isInMap(record, path)) record.set(path, null, { overwriteImmutable: true });
   else storeAt(record, path, null);
   // Mongoose records the error of a setter that does not accept null, and keeps the value.
   if (!_.isNil(valueAt(record, path))) storeAt(record, path, null);
