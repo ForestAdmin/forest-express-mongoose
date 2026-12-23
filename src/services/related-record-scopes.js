@@ -4,7 +4,7 @@ import utils from '../utils/schema';
 import Flattener from './flattener';
 import FiltersParser from './filters-parser';
 import { isObjectId } from '../utils/object-id';
-import { isBinary, textOf } from '../utils/key-text';
+import { castKey, isBinary, textOf } from '../utils/key-text';
 import {
   copyObject, isInMap, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
@@ -169,18 +169,6 @@ function keyOf(value, model, referencedKey, objectKeys) {
   if (isKeySubdocument(value, objectKeys)) return storedKey(value, model, referencedKey);
   if (isObjectKey(value, referencedKey, objectKeys)) return value;
   return storedKey(valuesOf(value)[referencedKey], model, referencedKey);
-}
-
-// A key written as text, such as an ObjectId read from JSON, is cast to the type the related
-// records store it as, which the query compares it with. One that does not cast matches none.
-function castKey(key, model, referencedKey) {
-  const schemaType = referencedKey && model?.schema.path(referencedKey);
-  if (_.isObject(key) || _.isNil(key) || !schemaType?.cast) return key;
-  try {
-    return schemaType.cast(key);
-  } catch (error) {
-    return key;
-  }
 }
 
 const schemaOfModel = (model) => Interface.Schemas.schemas[utils.getModelName(model)];

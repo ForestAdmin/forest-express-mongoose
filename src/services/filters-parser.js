@@ -5,7 +5,7 @@ import { NoMatchingOperatorError, InvalidFiltersFormatError } from './errors';
 import utils from '../utils/schema';
 import Flattener from './flattener';
 import getScopedParams from '../utils/scopes';
-import { textOf } from '../utils/key-text';
+import { castKey, textOf } from '../utils/key-text';
 import { isObjectId } from '../utils/object-id';
 import {
   listsAlong, referencesOf, referencesBeneath, typesAt, typesBeneath,
@@ -160,13 +160,17 @@ function FiltersParser(model, timezone, options, user) {
   const keyTypesAt = (path) => _.uniq(typesAt(model, path)
     .filter((type) => referencesOf(type).length).map(keyTypeOf));
 
-  // A key written in a filter, as each of these types stores it.
-  const keysNamed = (value, keyTypes) => _.uniqWith(keyTypes
-    .map((type) => {
+  // A key written in a filter, as each of these types stores it. One a type refuses may be that of
+  // another.
+  const keysNamed = (value, keyTypes) => {
+    const parsed = keyTypes.map((type) => _.attempt(() => {
       const parse = this.getParserForType(type);
       return Array.isArray(value) ? value.map((one) => parse(one)) : parse(value);
-    })
-    .filter((key) => !_.castArray(key).some(Number.isNaN)), _.isEqual);
+    }));
+    if (parsed.length && parsed.every(_.isError)) throw parsed[0];
+    return _.uniqWith(parsed
+      .filter((key) => !_.isError(key) && !_.castArray(key).some(Number.isNaN)), _.isEqual);
+  };
 
   this.getParserForField = async (key) => {
     const [fieldName, subfieldName] = key.split(':');
@@ -522,9 +526,18 @@ function FiltersParser(model, timezone, options, user) {
       const held = keys.filter((key) => (
         isOfAnyType || !typeOfKey(key) || keyTypes.includes(typeOfKey(key))));
       if (!scopes[index]) return { visible: held, hidden: [] };
-      const visible = await FiltersParser
-        .relatedKeysAmong({ reference }, scopes[index], held, options);
-      const existing = await FiltersParser.existingKeysAmong({ reference }, held, options);
+      // Looked up as the related records store it, then returned as it is held.
+      const relatedModel = utils.getReferenceModel(options, reference);
+      const cast = (key) => castKey(key, relatedModel, utils.getReferenceField(reference));
+      const heldAmong = (found) => {
+        const texts = new Set(found.map(textOf));
+        return held.filter((key) => texts.has(textOf(cast(key))));
+      };
+      const sought = held.map(cast);
+      const visible = heldAmong(await FiltersParser
+        .relatedKeysAmong({ reference }, scopes[index], sought, options));
+      const existing = heldAmong(await FiltersParser
+        .existingKeysAmong({ reference }, sought, options));
       return { visible, hidden: _.differenceBy(existing, visible, textOf) };
     }));
     const visible = _.uniqBy(verdicts.flatMap((verdict) => verdict.visible), textOf);
