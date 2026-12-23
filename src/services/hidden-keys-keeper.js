@@ -21,9 +21,6 @@ const hasId = (element) => !_.isNil(element?._id);
 // A value more elements than this hold does not tell which of them one is.
 const MAX_HOLDERS = 20;
 
-// Beyond this many comparisons, texts are matched in turn rather than by their longest sequence.
-const MAX_COMPARISONS = 4e6;
-
 const describe = (element) => {
   const entries = entriesOf(element);
   return {
@@ -73,42 +70,29 @@ function likenesses(from, to) {
   }));
 }
 
-// The ranks of the longest sequence of texts two lists have in common, in order.
-function longestCommon(texts, others) {
-  const [known, otherKnown] = [new Set(texts), new Set(others)];
-  const rows = [...texts.keys()].filter((rank) => otherKnown.has(texts[rank]));
-  const columns = [...others.keys()].filter((rank) => known.has(others[rank]));
-  if (rows.length * columns.length > MAX_COMPARISONS) return [];
+// Among pairs of places, those of the longest sequence that is in the same order in both lists.
+function longestInOrder(pairs) {
+  const sorted = _.sortBy(pairs, 0);
+  // By length, the rank of the pair ending the sequence of that length that ends the earliest.
+  const ends = [];
+  const previous = sorted.map((_pair, rank) => {
+    const length = _.sortedIndexBy(ends, rank, (one) => sorted[one][1]);
+    ends[length] = rank;
+    return ends[length - 1];
+  });
 
-  const isSame = (row, column) => texts[rows[row]] === others[columns[column]];
-  // The length of the longest one from each pair of ranks on.
-  const lengths = Array.from({ length: rows.length + 1 }, () => (
-    new Uint32Array(columns.length + 1)));
-  _.rangeRight(rows.length).forEach((row) => _.rangeRight(columns.length).forEach((column) => {
-    lengths[row][column] = isSame(row, column)
-      ? lengths[row + 1][column + 1] + 1
-      : Math.max(lengths[row + 1][column], lengths[row][column + 1]);
-  }));
-
-  const common = [];
-  let [row, column] = [0, 0];
-  while (row < rows.length && column < columns.length) {
-    if (isSame(row, column)) {
-      common.push([rows[row], columns[column]]);
-      row += 1;
-      column += 1;
-    } else if (lengths[row + 1][column] >= lengths[row][column + 1]) {
-      row += 1;
-    } else {
-      column += 1;
-    }
+  const inOrder = [];
+  let rank = _.last(ends);
+  while (rank !== undefined) {
+    inOrder.push(sorted[rank]);
+    rank = previous[rank];
   }
-  return common;
+  return inOrder.reverse();
 }
 
 /*
  * Pairs the elements of a list that have no id. In this order, an element sent is:
- * 1. one unchanged, at the same place first, or in the same order when the length changed;
+ * 1. one unchanged that no other is alike, or as many alike sent as served between two of those;
  * 2. the one most of whose values it shares, when no other comes as close;
  * 3. one edited in place, when as many were sent as served between two paired ones;
  * 4. the only one there with the same fields filled, when it is not closer to another.
@@ -134,20 +118,38 @@ function pairByContent(stored, served, sent) {
     if (emptied[index].every((name) => to[at].names.has(name))) pair(index, at);
   };
 
-  const pairSame = (textIn) => {
-    if (from.length === to.length) {
-      from.forEach((element, index) => {
-        if (textIn(element) === textIn(to[index])) pair(index, index);
+  // The elements between the same two paired ones on both sides are in the same gap.
+  const gapsBetweenPaired = () => {
+    const inOrder = longestInOrder([...pairs].map(([at, index]) => [index, at]));
+    const gapsOf = (length, side) => {
+      let gap = 0;
+      return _.times(length, (place) => {
+        if (inOrder[gap]?.[side] === place) gap += 1;
+        return gap;
       });
-    } else {
-      const [ones, others] = [[...left], [...free]];
-      longestCommon(ones.map((index) => textIn(from[index])), others.map((at) => textIn(to[at])))
-        .forEach(([rank, otherRank]) => pair(ones[rank], others[otherRank]));
-    }
-    const places = _.groupBy([...free], (at) => textIn(to[at]));
-    [...left].forEach((index) => {
-      const at = places[textIn(from[index])]?.shift();
-      if (at !== undefined) pair(index, at);
+    };
+    return { served: gapsOf(from.length, 0), sent: gapsOf(to.length, 1) };
+  };
+
+  const pairSame = (textIn) => {
+    const [texts, sentTexts] = [from.map(textIn), to.map(textIn)];
+    const places = _.groupBy([...to.keys()], (at) => sentTexts[at]);
+    Object.entries(_.groupBy([...from.keys()], (index) => texts[index]))
+      .forEach(([text, indexes]) => {
+        const alikeSent = places[text] ?? [];
+        if (indexes.length === 1 && alikeSent.length === 1) pair(indexes[0], alikeSent[0]);
+      });
+
+    // Elements alike are told apart by the ones they are between.
+    const gaps = gapsBetweenPaired();
+    const sentGroups = _.groupBy([...free], (at) => `${gaps.sent[at]}:${sentTexts[at]}`);
+    const groups = _.groupBy([...left], (index) => `${gaps.served[index]}:${texts[index]}`);
+    Object.entries(groups).forEach(([group, alike]) => {
+      const alikeSent = sentGroups[group] ?? [];
+      const isSame = () => _.uniqBy(alike, (index) => JSON.stringify(stored[index])).length === 1;
+      if (alike.length === alikeSent.length || (alike.length > alikeSent.length && isSame())) {
+        alikeSent.forEach((at, rank) => pair(alike[rank], at));
+      }
     });
   };
   pairSame(({ whole }) => whole);
@@ -158,19 +160,10 @@ function pairByContent(stored, served, sent) {
   scores.filter(({ share, isClosest }) => isMore(share, 1 / 2) && isClosest)
     .forEach(({ index, at }) => pairEdited(index, at));
 
-  // What follows the same paired element on both sides is in the same gap.
-  const gapsOf = (places, pairedWith) => {
-    let last = -1;
-    return places.map((place) => {
-      last = pairedWith(place) ?? last;
-      return last;
-    });
-  };
-  const servedGaps = gapsOf([...from.keys()], (index) => (left.has(index) ? undefined : index));
-  const sentGaps = gapsOf([...to.keys()], (at) => pairs.get(at));
-  const freeByGap = _.groupBy([...free], (at) => sentGaps[at]);
+  const gaps = gapsBetweenPaired();
+  const freeByGap = _.groupBy([...free], (at) => gaps.sent[at]);
   const scoresBySent = _.groupBy(scores, 'at');
-  Object.entries(_.groupBy([...left], (index) => servedGaps[index])).forEach(([gap, indexes]) => {
+  Object.entries(_.groupBy([...left], (index) => gaps.served[index])).forEach(([gap, indexes]) => {
     const places = freeByGap[gap] ?? [];
     if (indexes.length === places.length) {
       indexes.forEach((index, rank) => pairEdited(index, places[rank]));
