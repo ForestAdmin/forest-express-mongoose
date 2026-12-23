@@ -3,7 +3,6 @@ import Interface from 'forest-express';
 import Flattener from './flattener';
 import { redactCopies } from './related-record-scopes';
 import utils from '../utils/schema';
-import { textOf } from '../utils/key-text';
 import {
   kindsAt, referencesBeneath, typesAt, typesBeneath,
 } from '../utils/held-references';
@@ -187,13 +186,20 @@ function pairByContent(stored, served, sent) {
   scores.filter(({ share, isClosest }) => isMore(share, 1 / 2) && isClosest)
     .forEach(({ index, at }) => pairEdited(index, at));
 
+  // One stored with an id and sent without any may be new: it has to share a value with it.
+  const isSharing = new Set(scores.map(({ index, at }) => `${index}:${at}`));
+  const pairInPlace = (index, at) => {
+    const isIdDropped = hasId(served[index]) && !hasId(sent[at]);
+    if (!isIdDropped || isSharing.has(`${index}:${at}`)) pairEdited(index, at);
+  };
+
   const gaps = gapsBetweenPaired();
   const freeByGap = _.groupBy([...free], (at) => gaps.sent[at]);
   const scoresBySent = _.groupBy(scores, 'at');
   Object.entries(_.groupBy([...left], (index) => gaps.served[index])).forEach(([gap, indexes]) => {
     const places = freeByGap[gap] ?? [];
     if (indexes.length === places.length) {
-      indexes.forEach((index, rank) => pairEdited(index, places[rank]));
+      indexes.forEach((index, rank) => pairInPlace(index, places[rank]));
       return;
     }
     const sentByShape = _.groupBy(places, (at) => to[at].shape);
@@ -203,7 +209,7 @@ function pairByContent(stored, served, sent) {
       const [[index], [at]] = [alike, alikeSent];
       const [own, others] = _.partition(scoresBySent[at], { index });
       if (!others.length || isMore(own[0]?.weight ?? 0, _.maxBy(others, 'weight').weight)) {
-        pairEdited(index, at);
+        pairInPlace(index, at);
       }
     });
   });
@@ -235,13 +241,14 @@ function pairElements(stored, served, sent) {
 }
 
 function withHiddenListKeys(stored, served, sent) {
-  const present = new Set(sent.map(textOf));
+  // Compared as JSON sends them back, an ObjectId as its text.
+  const present = new Set(sent.map((key) => JSON.stringify(key)));
   const kept = [...sent];
   let shown = 0;
   stored.forEach((key, index) => {
     if (shown < served.length && _.isEqual(key, served[shown])) {
       shown += 1;
-    } else if (!present.has(textOf(key))) {
+    } else if (!present.has(JSON.stringify(key))) {
       kept.splice(index, 0, key);
     }
   });

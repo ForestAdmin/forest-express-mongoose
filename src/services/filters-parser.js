@@ -507,6 +507,9 @@ function FiltersParser(model, timezone, options, user) {
       .filter((reference) => utils.getReferenceModel(options, reference))
       .map((reference) => this.queryOnRelatedKey(keyCondition, reference)));
     if (!queries.length) return [];
+    // A text may hold the key of a record stored under another type, which these are cast to.
+    const [asHeld] = Object.values(await this.perform(JSON.stringify(keyCondition)));
+    queries.push({ _id: asHeld });
     const stored = await storedKeysAt(path, [], { $or: queries });
     return this.sharedKeysAmong(stored, types, scopes, references);
   };

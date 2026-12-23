@@ -459,6 +459,28 @@ describe('service > scope of the references held by nested objects and several k
       expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE]);
     });
 
+    it.each([
+      ['another one', { quantity: 9 }, null], ['the same one edited', { quantity: 1, note: 'n' }, BOB],
+    ])('tells whether the only element sent without its id is %s', async (_name, sent, owner) => {
+      expect.assertions(1);
+      await Client.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(ALICE) },
+        {
+          $set: {
+            lines: [{
+              _id: new mongoose.Types.ObjectId(LINE),
+              quantity: 1,
+              owner: new mongoose.Types.ObjectId(BOB),
+            }],
+          },
+        },
+      );
+
+      await save({ lines: [{ ...sent, owner: null }] });
+
+      expect((await storedAt('lines'))[0].owner).toBe(owner);
+    });
+
     it('follows elements whose ids are objects', async () => {
       expect.assertions(1);
       const [first, second] = [ALICE, CAROL].map((id) => ({ a: new mongoose.Types.ObjectId(id) }));
@@ -790,6 +812,40 @@ describe('service > scope of the references held by nested objects and several k
 
       expect(await count('aboutText', 'equal', CAROL)).toBe(1);
       expect(await count('aboutText', 'present', null)).toBe(1);
+    });
+
+    it('matches a visible key held as a text where every record has an ObjectId', async () => {
+      expect.assertions(2);
+      const { schemas } = Interface.Schemas;
+      Interface.Schemas.schemas = { ErClient: schemas.ErClient, ErOrder: schemas.ErOrder };
+      await setAlice({ aboutText: CAROL });
+
+      const counts = [await count('aboutText', 'equal', CAROL), await count('aboutText', 'in', [CAROL])];
+      await setAlice({ aboutText: BOB });
+      const hidden = await count('aboutText', 'equal', BOB);
+      Interface.Schemas.schemas = schemas;
+
+      expect(counts).toStrictEqual([1, 1]);
+      expect(hidden).toBe(0);
+    });
+
+    it.each([
+      ['plain', true], ['as documents', false],
+    ])('leaves out the hidden keys of the records it loads, read %s', async (_name, isLean) => {
+      expect.assertions(4);
+      await Client.updateOne({ _id: CAROL }, { meta: { owner: BOB }, friends: [BOB, DAVE] });
+      await setAlice({
+        about: CAROL, aboutModel: 'ErClient', links: [{ on: CAROL, model: 'ErClient' }], chosen: [CAROL],
+      });
+      const record = await Client.findById(ALICE).populate(['about', 'links.on', 'chosen'])
+        .lean(isLean);
+
+      const [served] = json(await redactCopies(Client, [record], user, { timezone }));
+
+      [served.about, served.links[0].on, served.chosen[0]].forEach((loaded) => {
+        expect(loaded).toMatchObject({ _id: CAROL, meta: { owner: null }, friends: [DAVE] });
+      });
+      expect(served.about.name).toBe('Carol');
     });
 
     it('searches those of a list of objects when no scope hides any', async () => {
