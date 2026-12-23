@@ -96,10 +96,16 @@ function schemasAt(type, names) {
     schemasAt(schema.paths[names.slice(0, index + 1).join('.')], names.slice(index + 1)))));
 }
 
-/** The fields telling the kind of the object embedded at a place of a record. */
-export const kindFieldsAt = (model, path) => _.uniq(schemasAt(model, path.split('.'))
+/**
+ * What the object embedded at a place of a record tells its kind with, and what every kind has.
+ * @returns {{ kindField: string, sharedFields: string[] }[]}
+ */
+export const kindsAt = (model, path) => schemasAt(model, path.split('.'))
   .filter((schema) => kindsOf(schema).length)
-  .map((schema) => schema.options?.discriminatorKey ?? '__t'));
+  .map((schema) => ({
+    kindField: schema.options?.discriminatorKey ?? '__t',
+    sharedFields: Object.keys(schema.paths).map((name) => name.split('.')[0]),
+  }));
 
 /** The paths holding a list along a path of the model, itself included. */
 export const listsAlong = (model, path) => path.split('.')
@@ -154,22 +160,20 @@ const joinedReferences = (model, schema) => (schema?.fields ?? []).filter(isJoin
 // A path the Forest schema declares has the reference named there. Another has several when it
 // depends on the kind of an object whose kind is unknown: each place is then `isShared`.
 function placesOf(record, declared, find) {
-  const references = new Map(declared.map(([path, reference]) => [path, [reference]]));
+  const references = new Map(declared.map(([path, reference]) => [path, new Set([reference])]));
   const isDeclared = new Set(references.keys());
   find((path, reference) => {
     if (isDeclared.has(path)) return;
-    references.set(path, _.union(references.get(path), [reference]));
+    if (!references.has(path)) references.set(path, new Set());
+    references.get(path).add(reference);
   });
   return [...references].flatMap(([path, names]) => {
     const value = valueAt(record, path);
     if (_.isNil(value)) return [];
     const isList = Array.isArray(value);
-    return names.map((reference) => ({
-      path,
-      reference,
-      isList,
-      isShared: names.length > 1,
-      values: isList ? Array.from(value) : [value],
+    const values = isList ? Array.from(value) : [value];
+    return [...names].map((reference) => ({
+      path, reference, isList, isShared: names.size > 1, values,
     }));
   });
 }

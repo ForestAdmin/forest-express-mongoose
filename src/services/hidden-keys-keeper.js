@@ -5,7 +5,7 @@ import { redactCopies } from './related-record-scopes';
 import utils from '../utils/schema';
 import { textOf } from '../utils/key-text';
 import {
-  kindFieldsAt, referencesBeneath, typesAt, typesBeneath,
+  kindsAt, referencesBeneath, typesAt, typesBeneath,
 } from '../utils/held-references';
 import { valueAt } from '../utils/mongoose-document';
 import { isDuplicateKey, isRefusedSave } from './errors';
@@ -96,9 +96,10 @@ function longestInOrder(pairs) {
 
 /*
  * Pairs the elements of a list that have no id. In this order, an element sent is:
- * 1. one unchanged that no other is alike, or those alike: any when all hold the same keys, else
- *    those between two of those, unless some were removed. The first ones served are paired when
- *    more were sent, since nothing tells those sent apart;
+ * 1. one unchanged that no other is alike, or those alike: as many between two of those, or any
+ *    when all are stored alike. When every element served came back, the list only gained or moved
+ *    some: those alike are then paired wherever they are, the first ones when more were sent. Else
+ *    one may have been edited to read as another;
  * 2. the one most of whose values it shares, when no other comes as close;
  * 3. one edited in place, when as many were sent as served between two paired ones;
  * 4. the only one there with the same fields filled, when it is not closer to another.
@@ -141,6 +142,8 @@ function pairByContent(stored, served, sent) {
     const [texts, sentTexts] = [from.map(textIn), to.map(textIn)];
     const places = _.groupBy([...to.keys()], (at) => sentTexts[at]);
     const servedByText = _.groupBy([...from.keys()], (index) => texts[index]);
+    const isAllBack = Object.entries(servedByText)
+      .every(([text, alike]) => alike.length <= (places[text]?.length ?? 0));
     Object.entries(servedByText).forEach(([text, indexes]) => {
       const alikeSent = places[text] ?? [];
       if (indexes.length === 1 && alikeSent.length === 1) pair(indexes[0], alikeSent[0]);
@@ -154,27 +157,22 @@ function pairByContent(stored, served, sent) {
 
     // Elements alike are told apart by the ones they are between.
     const gaps = gapsBetweenPaired();
-    const [leftIn, freeIn] = [_.countBy([...left], (index) => gaps.served[index]),
-      _.countBy([...free], (at) => gaps.sent[at])];
-    // With as many sent as served there, one was edited to read as another.
-    const isAdded = (gap) => freeIn[gap] > (leftIn[gap] ?? 0);
     const sentByText = _.groupBy([...free], (at) => sentTexts[at]);
     Object.entries(_.groupBy([...left], (index) => texts[index])).forEach(([text, alike]) => {
       const alikeSent = sentByText[text] ?? [];
       const sentGroups = _.groupBy(alikeSent, (at) => gaps.sent[at]);
       const groups = Object.entries(_.groupBy(alike, (index) => gaps.served[index]))
-        .map(([gap, oneGap]) => ({ gap, from: oneGap, to: sentGroups[gap] ?? [] }));
-      const isNoneRemoved = groups.every((group) => group.from.length <= group.to.length);
+        .map(([gap, oneGap]) => ({ from: oneGap, to: sentGroups[gap] ?? [] }));
+      const isNoneMoved = groups.every((group) => group.from.length <= group.to.length);
 
       groups.forEach((group) => {
         const isTold = group.from.length > group.to.length
           ? isSameStored(group.from)
-          : isNoneRemoved && isAdded(group.gap) && isSameSent(group.to);
+          : isAllBack && isNoneMoved && isSameSent(group.to);
         if (group.from.length === group.to.length || isTold) pairInOrder(group.from, group.to);
       });
-      // One moved past others alike is any of those holding the same keys.
-      if (isSameStored(servedByText[text])
-        && (alikeSent.length <= alike.length || Object.keys(sentGroups).every(isAdded))) {
+      const isAsMany = alikeSent.length === alike.length;
+      if (isAllBack && isSameStored(servedByText[text]) && (isAsMany || isSameSent(alikeSent))) {
         pairInOrder(
           alike.filter((index) => left.has(index)), alikeSent.filter((at) => free.has(at)),
         );
@@ -216,8 +214,8 @@ function pairByContent(stored, served, sent) {
 function pairElements(stored, served, sent) {
   if (!sent.some(hasId)) return pairByContent(stored, served, sent);
 
-  // Written as JSON sends them back, an id being an object at times.
-  const textOfId = (id) => (_.isPlainObject(id) ? JSON.stringify(id) : String(id));
+  // Written as JSON sends them back, an id being an object or a date at times.
+  const textOfId = (id) => JSON.stringify(id);
   const indexes = new Map(served.map((element, index) => [textOfId(element?._id), index]));
   const pairs = new Map();
   sent.filter(hasId).forEach((element) => {
@@ -255,7 +253,7 @@ function withHiddenListKeys(stored, served, sent) {
  * @param {(path: string) => boolean} context.isOwnField whether a path is a field the user empties
  * by itself
  * @param {(path: string) => boolean} context.isSavedAlone whether a path left out is left as stored
- * @param {(path: string) => string[]} context.kindFieldsAt the fields telling the kind of an object
+ * @param {(path: string) => object[]} context.kindsAt how an object tells its kind
  */
 function withHiddenKeys(stored, served, sent, path, context) {
   if (_.isEqual(stored, served) || context.isOwnField(path)) return sent;
@@ -277,12 +275,14 @@ function withHiddenKeys(stored, served, sent, path, context) {
     });
   }
   if (!_.isPlainObject(stored) || !_.isPlainObject(sent ?? {}) || sent === null) return sent;
-  // An object of another kind has other fields, though some may have the same name.
-  if (sent && context.kindFieldsAt(path).some((name) => (
-    sent[name] !== undefined && !_.isEqual(sent[name], stored[name])))) return sent;
+  // An object given another kind has other fields, though some may have the same name.
+  const otherKind = sent && context.kindsAt(path).find(({ kindField }) => (
+    sent[kindField] !== undefined
+      && !_.isEqual(sent[kindField] ?? null, stored[kindField] ?? null)));
+  const kept = otherKind ? _.pick(stored, otherKind.sharedFields) : stored;
   return {
     ...sent,
-    ..._.omitBy(_.mapValues(stored, (value, name) => (
+    ..._.omitBy(_.mapValues(kept, (value, name) => (
       withHiddenKeys(value, served[name], sent?.[name], `${path}.${name}`, context)
     )), _.isUndefined),
   };
@@ -291,8 +291,9 @@ function withHiddenKeys(stored, served, sent, path, context) {
 // A record as stored and as served. Read as the scope of a save is, without the hooks of `find`,
 // which may leave out a record the save still changes.
 async function readRecord(model, recordId, user, timezone) {
-  const [stored] = await model
-    .aggregate([{ $match: { _id: model.schema.path('_id').cast(recordId) } }]);
+  // An id that is a nested object is no path of the schema.
+  const _id = model.schema.path('_id')?.cast(recordId) ?? recordId;
+  const [stored] = await model.aggregate([{ $match: { _id } }]);
   const [served] = stored ? await redactCopies(model, [stored], user, { timezone }) : [];
   return { stored, served };
 }
@@ -317,7 +318,7 @@ export async function keepHiddenKeys(model, recordId, changes, user, timezone) {
   const context = {
     isOwnField: (path) => ownFields.has(path),
     isSavedAlone: (path) => flattened.some((field) => `${field}.`.startsWith(`${path}.`)),
-    kindFieldsAt: (path) => kindFieldsAt(model, path),
+    kindsAt: (path) => kindsAt(model, path),
   };
   return {
     ...changes,
@@ -335,7 +336,7 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
   const context = {
     isOwnField: () => false,
     isSavedAlone: () => false,
-    kindFieldsAt: (place) => kindFieldsAt(model, place),
+    kindsAt: (place) => kindsAt(model, place),
   };
   const kept = withHiddenKeys(element, valueAt(served, path), changes, path, context);
   return _.pick(kept, Object.keys(changes));
@@ -353,12 +354,17 @@ export async function withoutHiddenKeys(error, sent, saved, {
   const refusedPaths = error.path ? [error.path]
     : Object.keys(error.errors ?? error.keyPattern ?? {});
   if (_.isEqual(sent, saved)) {
-    const others = isDuplicateKey(error) ? refusedPaths.filter((path) => !_.has(sent, path)) : [];
-    if (!others.length) return error;
-    const { stored, served } = await readRecord(model, recordId, user, timezone);
+    if (!isDuplicateKey(error)) return error;
+    const others = refusedPaths.filter((path) => !_.has(sent, path));
+    // Old versions of MongoDB do not tell the fields of the index: it may be any.
+    if (refusedPaths.length && !others.length) return error;
     // Along a list, the path of an index names no place.
     const names = others.map((path) => path.split('.')[0]);
-    if (_.isEqual(_.pick(stored, names), _.pick(served, names))) return error;
+    const read = (record) => (names.length ? _.pick(record, names) : record);
+    // What cannot be read may be hidden.
+    const isShown = await readRecord(model, recordId, user, timezone)
+      .then(({ stored, served }) => _.isEqual(read(stored), read(served)), () => false);
+    if (isShown) return error;
   }
   const isMissing = (path) => error.errors?.[path]?.kind === 'required';
   // Named without a place in a list, which counts the keys put back.

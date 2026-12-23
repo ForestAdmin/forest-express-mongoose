@@ -16,3 +16,15 @@ export function textOf(key) {
   if (_.isDate(key)) return `date:${key.getTime()}`;
   return `value:${String(key)}`;
 }
+
+// A key written as text, such as an ObjectId read from JSON, is cast to the type the related
+// records store it as, which the query compares it with. One that does not cast matches none.
+export function castKey(key, model, referencedKey) {
+  const schemaType = referencedKey && model?.schema.path(referencedKey);
+  if (_.isObject(key) || _.isNil(key) || !schemaType?.cast) return key;
+  try {
+    return schemaType.cast(key);
+  } catch (error) {
+    return key;
+  }
+}

@@ -30,7 +30,7 @@ class EmbeddedDocumentUpdater {
       return await this._model.findByIdAndUpdate(recordId, update);
     } catch (error) {
       if (!this._user) throw error;
-      throw await withoutHiddenKeys(error, {}, {}, {
+      throw await withoutHiddenKeys(error, this._record, changes, {
         model: this._model, recordId, user: this._user, timezone: this._params.timezone,
       });
     }
