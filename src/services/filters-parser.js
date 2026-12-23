@@ -8,7 +8,7 @@ import getScopedParams from '../utils/scopes';
 import { textOf } from '../utils/key-text';
 import { isObjectId } from '../utils/object-id';
 import {
-  listsAlong, referenceOf, referencesBeneath, typesAt, typesBeneath,
+  listsAlong, referencesOf, referencesBeneath, typesAt, typesBeneath,
 } from '../utils/held-references';
 
 const AGGREGATOR_OPERATORS = ['and', 'or'];
@@ -157,7 +157,8 @@ function FiltersParser(model, timezone, options, user) {
   };
 
   // The types of the keys a path holds: several when it depends on the kind of embedded object.
-  const keyTypesAt = (path) => _.uniq(typesAt(model, path).filter(referenceOf).map(keyTypeOf));
+  const keyTypesAt = (path) => _.uniq(typesAt(model, path)
+    .filter((type) => referencesOf(type).length).map(keyTypeOf));
 
   // A key written in a filter, as each of these types stores it.
   const keysNamed = (value, keyTypes) => _.uniqWith(keyTypes
@@ -430,7 +431,8 @@ function FiltersParser(model, timezone, options, user) {
   // A value describing an embedded object or a list as a whole would be compared with the keys
   // stored in it: it matches no row when some of them may be hidden.
   this.restrictWholeValueCondition = async (condition, types) => {
-    if (!_.isObject(condition.value)) return condition;
+    // An empty list describes no key.
+    if (!_.isObject(condition.value) || _.isEqual(condition.value, [])) return condition;
 
     const scopes = await Promise.all(_.uniq(types.flatMap((type) => referencesBeneath(type)))
       .map((reference) => FiltersParser
@@ -452,7 +454,7 @@ function FiltersParser(model, timezone, options, user) {
     const types = typesAt(model, path);
     // Several when it depends on the kind of embedded object.
     const references = declared.reference
-      ? [declared.reference] : _.uniq(types.map(referenceOf).filter(Boolean));
+      ? [declared.reference] : _.uniq(types.flatMap(referencesOf));
     if (!references.length) {
       return this.restrictWholeValueCondition(condition, [...types, ...typesBeneath(model, path)]);
     }
@@ -513,18 +515,16 @@ function FiltersParser(model, timezone, options, user) {
       return { string: 'String', number: 'Number' }[typeof key];
     };
     const verdicts = await Promise.all(references.map(async (reference, index) => {
-      const keyTypes = types.filter((type) => referenceOf(type) === reference).map(keyTypeOf);
+      const keyTypes = types.filter((type) => referencesOf(type).includes(reference))
+        .map(keyTypeOf);
       // Another type, such as Mixed, may hold any key.
       const isOfAnyType = _.difference(keyTypes, ['ObjectId', 'String', 'Number']).length > 0;
       const held = keys.filter((key) => (
         isOfAnyType || !typeOfKey(key) || keyTypes.includes(typeOfKey(key))));
       if (!scopes[index]) return { visible: held, hidden: [] };
-      // Nothing tells which keys are hidden in a collection that is not loaded.
-      if (!utils.getReferenceModel(options, reference)) return { visible: [], hidden: held };
-
       const visible = await FiltersParser
         .relatedKeysAmong({ reference }, scopes[index], held, options);
-      const existing = await FiltersParser.relatedKeysAmong({ reference }, {}, held, options);
+      const existing = await FiltersParser.existingKeysAmong({ reference }, held, options);
       return { visible, hidden: _.differenceBy(existing, visible, textOf) };
     }));
     const visible = _.uniqBy(verdicts.flatMap((verdict) => verdict.visible), textOf);
@@ -603,6 +603,12 @@ FiltersParser.relatedKeysAmong = async (field, scope, amongKeys, options) => {
     : scope;
   return FiltersParser.relatedKeys(field, condition, options);
 };
+
+// The keys that are those of a record, among the ones given: any may be when the collection is not
+// loaded.
+FiltersParser.existingKeysAmong = async (field, keys, options) => (
+  utils.getReferenceModel(options, field.reference)
+    ? FiltersParser.relatedKeysAmong(field, {}, keys, options) : keys);
 
 /**
  * The conditions of `params.filters` for `user`. When getScopedParams kept the caller's own scope
