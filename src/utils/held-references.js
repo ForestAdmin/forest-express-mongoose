@@ -3,6 +3,7 @@ import Interface from 'forest-express';
 import { getReferencedModelName, isJoinedReference } from './schema';
 import Flattener from '../services/flattener';
 import { valueAt } from './mongoose-document';
+import { isObjectId } from './object-id';
 
 /*
  * The references a record holds, wherever they sit. The Forest schema names the ones a query joins;
@@ -21,6 +22,34 @@ export function referencesOf(type) {
     .some((options) => options?.refPath || typeof options?.ref === 'function');
   return isAny ? Object.values(Interface.Schemas.schemas).filter(({ isVirtual }) => !isVirtual)
     .map((schema) => `${schema.name}._id`) : [];
+}
+
+// Loaded through a reference that may be one to any collection, a record is of the one it was read
+// from. A key tells nothing of the sort.
+function referencesOfLoaded(type, path, record, references) {
+  const loaded = _.castArray(valueAt(record, path))
+    .filter((value) => _.isObject(value) && !isObjectId(value) && !_.isNil(value._id));
+  if (!loaded.length || references.length < 2) return references;
+
+  const { ref, refPath } = [type.options, type.caster?.options]
+    .find((options) => options?.refPath || options?.ref);
+  const names = path.split('.');
+  // The field a `refPath` names is beside the reference, in the same elements of the lists.
+  const nameBeside = (field) => {
+    const own = field.split('.');
+    const at = names.flatMap((name, index) => (/^\d+$/.test(name) ? [index] : []));
+    at.forEach((index) => own.splice(index, 0, names[index]));
+    return valueAt(record, own.join('.'));
+  };
+  const declared = _.attempt(() => {
+    if (!refPath) return ref.call(record, record);
+    return nameBeside(typeof refPath === 'function' ? refPath.call(record, record, path) : refPath);
+  });
+  const own = _.uniq(loaded.map((value) => {
+    const name = value.$__ ? value.constructor.modelName : declared?.modelName ?? declared;
+    return `${name}._id`;
+  }));
+  return own.every((reference) => references.includes(reference)) ? own : references;
 }
 
 const kindsOf = (schema) => Object.values(schema.discriminators ?? {});
@@ -127,7 +156,8 @@ function findIn(schemas, prefix, record, add) {
 function findAt(type, path, record, add) {
   const value = valueAt(record, path);
   const references = referencesOf(type);
-  const addAll = (place) => references.forEach((reference) => add(place, reference));
+  const addAll = (place) => referencesOfLoaded(type, place, record, references)
+    .forEach((reference) => add(place, reference));
   if (!type || !_.isObject(value)) {
     if (!_.isNil(value)) addAll(path);
     return;
