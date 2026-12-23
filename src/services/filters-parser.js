@@ -255,6 +255,7 @@ function FiltersParser(model, timezone, options, user) {
     const newCondition = {
       operator: condition.operator,
       value: condition.value,
+      unescapedValue: condition.unescapedValue,
       field: Flattener.unflattenFieldName(subFieldName),
     };
     // A key the related record holds follows its own collection's scope, as on the listed record.
