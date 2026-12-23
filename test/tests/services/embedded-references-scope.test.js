@@ -242,6 +242,16 @@ describe('service > scope of the references held by nested objects and several k
       ['one removed, one alike left further on',
         [['x', 'v', 1, BOB], ['x', 'a', 2, BOB], ['x', 'v', 1, EVE]],
         [['x', 'a', 2, null], ['x', 'v', 1, null]], [['a', BOB], ['v', EVE]]],
+      ['one removed and one added, two alike apart',
+        [['x', 'v', 1, BOB], ['x', 'a', 2, BOB], ['x', 'v', 1, EVE]],
+        [['x', 'a', 2, null], ['x', 'v', 1, null], ['y', 'new', 9, null]],
+        [['a', BOB], ['v', EVE], ['new', null]]],
+      ['one of two alike in a row removed',
+        [['x', 'v', 1, BOB], ['x', 'v', 1, EVE], ['x', 'a', 2, BOB]],
+        [['x', 'v', 1, null], ['x', 'a', 2, null]], [['v', null], ['a', BOB]]],
+      ['one of two alike holding the same key removed',
+        [['x', 'v', 1, BOB], ['x', 'v', 1, BOB], ['x', 'a', 2, EVE]],
+        [['x', 'v', 1, null], ['x', 'a', 2, null]], [['v', BOB], ['a', EVE]]],
       ['one removed, the next emptied and given a value of it',
         [['x', 'a', 1, EVE], ['y', 'v', 2, CAROL]], [['x', 'v', 3, null]], [['v', null]]],
     ])('puts a hidden key back only where the request tells whose it is: %s', async (_name, before, sent, expected) => {
@@ -524,6 +534,18 @@ describe('service > scope of the references held by nested objects and several k
       // Carol and Dave have no list.
       expect(await count('friends', 'not_equal', value)).toBe(different + 2);
     });
+
+    it.each(['not', 'not_equal', 'not_contains'])(
+      'leaves out of %s a row holding only hidden keys, as a single reference to a hidden record',
+      async (operator) => {
+        expect.assertions(1);
+        await Client.updateMany({ _id: { $ne: ALICE } }, { friends: null });
+        await setAlice({ friends: [BOB] });
+
+        // Carol and Dave have no list.
+        expect(await count('friends', operator, DAVE)).toBe(2);
+      },
+    );
 
     it('leaves out the rows with no list when asked for those that have one', async () => {
       expect.assertions(1);

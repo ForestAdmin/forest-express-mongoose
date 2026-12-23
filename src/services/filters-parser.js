@@ -386,7 +386,9 @@ function FiltersParser(model, timezone, options, user) {
   };
 
   // On a row holding several keys, a condition reads those of the related records the user may see
-  // and no other: a hidden key neither makes the row match nor keeps it from matching.
+  // and no other: a hidden key does not make the row match, nor keep it from matching beside a
+  // visible one. A row holding hidden keys only is left out of a negated condition, as for a single
+  // reference to a hidden record, unless the condition compares the whole list.
   const restrictKeysCondition = async (condition, lists, visibleKeysMatching, visibleAmong) => {
     const { field, operator, value } = condition;
     if (value === null && operator === 'equal') return condition;
