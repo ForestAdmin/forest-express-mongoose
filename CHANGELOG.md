@@ -1,3 +1,10 @@
+# [9.8.0](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.7.2...v9.8.0) (2026-12-23)
+
+
+### Features
+
+* **scopes:** resolve end-user tags in scopes ([#1146](https://github.com/ForestAdmin/forest-express-mongoose/issues/1146)) ([9490a86](https://github.com/ForestAdmin/forest-express-mongoose/commit/9490a865f1a55c58c47e9408e8ef6d9644ed6e7b))
+
 ## [9.7.2](https://github.com/ForestAdmin/forest-express-mongoose/compare/v9.7.1...v9.7.2) (2026-12-22)
 
 
