@@ -1,12 +1,11 @@
 import { Schemas } from 'forest-express';
 import _ from 'lodash';
 import moment from 'moment';
+import Flattener from './flattener';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
-import {
-  emptyHiddenHeldKeys, redactKeysHeldBy, visibleJoinedRowsStages,
-} from './related-record-scopes';
+import { redactSlices, visibleJoinedRowsStages } from './related-record-scopes';
 
 class PieStatGetter {
   constructor(model, params, opts, user) {
@@ -66,19 +65,17 @@ class PieStatGetter {
     };
 
     const subFieldName = params.groupByFieldName.split(':')[1];
-    if (populateGroupByField && subFieldName) {
-      records.value = await emptyHiddenHeldKeys(
-        populateGroupByField, subFieldName, records.value, this._user, params.timezone, this._opts,
-      );
-    }
-    // Grouped by the reference itself, each slice is keyed by the related record served whole.
-    if (populateGroupByField && !subFieldName) {
-      const relatedRecords = records.value.map((slice) => slice.key).filter(_.isPlainObject);
-      await redactKeysHeldBy(
-        utils.getReferenceModel(this._opts, populateGroupByField.reference),
-        relatedRecords, this._user, params.timezone,
-      );
-    }
+    // A label is served as a list of the records it is read from serves it.
+    const isOnRelated = Boolean(populateGroupByField && subFieldName);
+    records.value = await redactSlices(
+      isOnRelated
+        ? utils.getReferenceModel(this._opts, populateGroupByField.reference) : this._model,
+      Flattener.unflattenFieldName(subFieldName ?? groupByFieldName),
+      isOnRelated && Array.isArray(populateGroupByField.type) ? 1 : 0,
+      records.value,
+      this._user,
+      params.timezone,
+    );
 
     if (field && field.type === 'Date') {
       _.each(records.value, (record) => {

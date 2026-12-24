@@ -11,6 +11,13 @@ exports.getReferenceCollectionName = (reference) => reference.split('.')[0];
 
 exports.getModelName = (model) => model.modelName;
 
+// The name of the model a mongoose path refers to, or that its elements do.
+exports.getReferencedModelName = (type) => {
+  const ref = type?.options?.ref ?? type?.caster?.options?.ref;
+  const name = ref?.modelName ?? ref;
+  return typeof name === 'string' ? name : null;
+};
+
 // The references a query joins and serves as related documents.
 exports.isJoinedReference = (field) => !!field.reference && !field.isVirtual && !field.integration;
 

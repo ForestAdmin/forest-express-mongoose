@@ -3,6 +3,7 @@ const Interface = require('forest-express');
 const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const FiltersParser = require('./filters-parser');
+const { referencesOf } = require('../utils/held-references');
 
 const { MATCHES_NOTHING } = FiltersParser;
 
@@ -19,13 +20,23 @@ function SearchBuilder(model, opts, params, searchFields, user) {
   const getReferencesHidingRecords = async () => {
     if (!user) return new Set();
 
-    const paths = await Promise.all(schema.fields
-      .filter((field) => field.reference)
-      .map(async (field) => (
-        await FiltersParser.relatedScopeCondition(field, user, params.timezone, opts)
-          ? Flattener.unflattenFieldName(field.field)
+    const references = [
+      ...schema.fields.map(({ field, reference }) => (
+        [Flattener.unflattenFieldName(field), reference])),
+      // Those of embedded objects, which are no field of their own.
+      ...Object.entries(model.schema.paths).flatMap(([path, type]) => [
+        ...referencesOf(type).map((reference) => [path, reference]),
+        ...Object.entries(type.schema?.paths ?? {}).flatMap(([name, held]) => (
+          referencesOf(held).map((reference) => [`${path}.${name}`, reference]))),
+      ]),
+    ].filter(([, reference]) => reference);
+    const hiding = await Promise.all(_.uniq(references.map(([, reference]) => reference))
+      .map(async (reference) => (
+        await FiltersParser.relatedScopeCondition({ reference }, user, params.timezone, opts)
+          ? reference
           : null)));
-    return new Set(paths.filter(Boolean));
+    return new Set(references.filter(([, reference]) => hiding.includes(reference))
+      .map(([path]) => path));
   };
 
   this.getConditions = async () => {
@@ -80,10 +91,11 @@ function SearchBuilder(model, opts, params, searchFields, user) {
             field.type[0].fields.forEach((subField) => {
               const query = {};
               if (subField.type === 'String'
-                && !value.schema.obj[subField.field].ref) {
+                && !utils.getReferencedModelName(value.schema.path(subField.field))) {
                 query[subField.field] = searchRegexp;
                 elemMatch.$elemMatch.$or.push(query);
-              } else if (subField.type === 'Number') {
+              } else if (subField.type === 'Number'
+                && !referencesHidingRecords.has(`${key}.${subField.field}`)) {
                 const searchNumber = Number(params.search);
                 if (!Number.isNaN(searchNumber)) {
                   query[subField.field] = searchNumber;
@@ -91,8 +103,11 @@ function SearchBuilder(model, opts, params, searchFields, user) {
                 }
               }
             });
-            condition[key] = elemMatch;
-            pushCondition(condition, key);
+            // Every field of the elements may have been left out.
+            if (elemMatch.$elemMatch.$or.length) {
+              condition[key] = elemMatch;
+              pushCondition(condition, key);
+            }
           }
         }
       }

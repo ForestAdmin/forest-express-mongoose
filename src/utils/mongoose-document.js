@@ -35,15 +35,28 @@ const namesOf = (record, path) => (
   Object.hasOwnProperty.call(valuesOf(record), path) ? [path] : path.split('.')
 );
 
+function childOf(value, name) {
+  if (!_.isObject(value)) return undefined;
+  return value instanceof Map ? Map.prototype.get.call(value, name) : valuesOf(value)[name];
+}
+
+// Not the map's own `set`, which would cast the value and mark its document as modified.
+function setChild(holder, name, value) {
+  if (holder instanceof Map) Map.prototype.set.call(holder, name, value);
+  else valuesOf(holder)[name] = value;
+}
+
 /** The value a record holds at a path, as stored: the getters of a schema are not run. */
-export const valueAt = (record, path) => namesOf(record, path)
-  .reduce((value, name) => (_.isObject(value) ? valuesOf(value)[name] : undefined), record);
+export const valueAt = (record, path) => namesOf(record, path).reduce(childOf, record);
+
+/** Whether a path of a record goes through a map. */
+export const isInMap = (record, path) => namesOf(record, path).slice(0, -1)
+  .some((_name, index, names) => names.slice(0, index + 1).reduce(childOf, record) instanceof Map);
 
 /** Stores a value in the record given, at a path it holds, without running setters. */
 export function storeAt(record, path, value) {
   const names = namesOf(record, path);
-  const holder = names.slice(0, -1).reduce((held, name) => valuesOf(held)[name], record);
-  valuesOf(holder)[_.last(names)] = value;
+  setChild(names.slice(0, -1).reduce(childOf, record), _.last(names), value);
 }
 
 const isArrayOfSubdocuments = (held) => Array.isArray(held)
@@ -93,6 +106,10 @@ function heldByCopy(held, path, document, copy, copies, type = schemaOf(document
     linkToArray(array, copy);
     return array;
   }
+  // Records populated in a list of references.
+  if (Array.isArray(held) && held.some((value) => value?.$__?.parent)) {
+    return Array.from(held, (value) => heldByCopy(value, path, document, copy, copies, type));
+  }
   if (held instanceof Map && held.$__schemaType) {
     const map = new held.constructor({}, path, copy, held.$__schemaType);
     // Not the map's own `set`, which would cast the value and mark the copy as modified.
@@ -137,6 +154,26 @@ function hidesNull(holder, name) {
   }
 }
 
+function copyMap(map) {
+  if (!map.$__schemaType) return new Map(map);
+  const copy = new map.constructor({}, map.$__path, map.$__parent, map.$__schemaType);
+  Map.prototype.forEach.call(map, (value, key) => Map.prototype.set.call(copy, key, value));
+  return copy;
+}
+
+// What a copy holds on the way to a path written on it. The copy of a document already has lists of
+// subdocuments and maps of its own, that of a plain record shares them with it.
+function copyHeld(held, isInDocument) {
+  if (held instanceof Map) return isInDocument && held.$__schemaType ? held : copyMap(held);
+  if (Array.isArray(held)) {
+    return isInDocument && isArrayOfSubdocuments(held) ? held : Array.from(held);
+  }
+  const copy = copyObject(held);
+  // Mongoose keeps the parent of an element of a list under a symbol, which is not copied.
+  if (held.$__parent) linksTo(held, held.$__parent).forEach((key) => setOwn(copy, key, held[key]));
+  return copy;
+}
+
 /**
  * Writes a value on a copy, at a path whose objects are copied too, without running the setters of
  * its schema. Its accessors stay in place, so that a copy can still be set and saved, unless they
@@ -145,18 +182,21 @@ function hidesNull(holder, name) {
 export function writeOnCopy(copy, path, value) {
   const names = namesOf(copy, path);
   let holder = copy;
+  let isInDocument = false;
   names.forEach((name, index) => {
     // A populated reference is also remembered by its key.
-    if (value === null && holder.$__?.populated) {
+    if (holder.$__?.populated) {
       delete holder.$__.populated[names.slice(index).join('.')];
     }
-    const values = valuesOf(holder);
-    if (index === names.length - 1) {
-      setOwn(values, name, value);
-      if (value === null && hidesNull(holder, name)) setOwn(holder, name, value);
-    } else {
-      setOwn(values, name, copyObject(values[name]));
-      holder = values[name];
+    isInDocument = isInDocument || valuesOf(holder) !== holder;
+    const isLast = index === names.length - 1;
+    const held = isLast ? value : copyHeld(childOf(holder, name), isInDocument);
+    if (holder instanceof Map) setChild(holder, name, held);
+    else setOwn(valuesOf(holder), name, held);
+
+    if (!isLast) holder = held;
+    else if (value === null && !(holder instanceof Map) && hidesNull(holder, name)) {
+      setOwn(holder, name, value);
     }
   });
 }

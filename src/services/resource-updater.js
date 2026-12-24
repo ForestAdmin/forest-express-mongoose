@@ -5,10 +5,9 @@ const ResourcesGetter = require('./resources-getter');
 const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const { isObjectId } = require('../utils/object-id');
-const redactRelatedRecords = require('./related-record-scopes').default;
-
-// MongoDB's code for a write a unique index refuses.
-const DUPLICATE_KEY_ERROR_CODE = 11000;
+const { default: redactRelatedRecords } = require('./related-record-scopes');
+const { keepHiddenKeys, withoutHiddenKeys } = require('./hidden-keys-keeper');
+const { isRefusedSave } = require('./errors');
 
 class ResourceUpdater {
   constructor(model, params, record, user, { redactRelatedRecords: redact = true } = {}) {
@@ -33,10 +32,13 @@ class ResourceUpdater {
     delete this._record._id;
 
     const flattenedFields = Flattener.getFlattenedFieldsName(schema.fields);
+    const changes = await keepHiddenKeys(
+      this._model, recordId, this._record, this._user, this._params.timezone,
+    );
 
     const query = this._model.findByIdAndUpdate(
       recordId,
-      { $set: Flattener.flattenRecordDataForUpdates(this._record, null, flattenedFields) },
+      { $set: Flattener.flattenRecordDataForUpdates(changes, null, flattenedFields) },
       { new: true, runValidators: true },
     );
 
@@ -47,11 +49,12 @@ class ResourceUpdater {
     let updatedRecord;
     try {
       updatedRecord = await query.lean().exec();
-    } catch (error) {
-      // A value its field refuses, or a unique index refuses, is the caller's error, answered
-      // without an agent log.
-      if (['ValidationError', 'CastError'].includes(error.name)
-        || error.code === DUPLICATE_KEY_ERROR_CODE) throw error;
+    } catch (cause) {
+      const error = await withoutHiddenKeys(cause, this._record, changes, {
+        model: this._model, recordId, user: this._user, timezone: this._params.timezone,
+      });
+      // Answered without an agent log.
+      if (isRefusedSave(error)) throw error;
       Interface.logger.error(`Cannot update the ${modelName} #${recordId} because of an unexpected issue: ${error}`);
       throw error;
     }
