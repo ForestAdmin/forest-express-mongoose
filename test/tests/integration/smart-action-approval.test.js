@@ -1,4 +1,5 @@
 import Interface from 'forest-express';
+import ipWhitelist from 'forest-express/dist/services/ip-whitelist';
 import mongoose from 'mongoose';
 import * as liana from '../../../src';
 import mongooseConnect from '../../utils/mongoose-connect';
@@ -51,8 +52,7 @@ describe('integration > a smart action that requires an approval', () => {
         },
       },
     });
-    jest.spyOn(forestAdminClient, 'getIpWhitelistConfiguration')
-      .mockResolvedValue({ isFeatureEnabled: false, ipRules: [] });
+    jest.spyOn(ipWhitelist, 'retrieve').mockResolvedValue();
 
     await mongooseConnect();
     const OrderModel = mongoose.model(COLLECTION, new mongoose.Schema({
