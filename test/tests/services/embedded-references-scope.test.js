@@ -292,6 +292,21 @@ describe('service > scope of the references held by nested objects and several k
       expect(await savedRaw('members', stored, change)).toStrictEqual(expected);
     });
 
+    it.each([
+      ['left as they are', (rows) => rows, [BOB, EVE]],
+      ['one removed, which nothing tells from the other', ([, second]) => [second], 400],
+    ])('follows elements stored with the same id: %s', async (_name, change, expected) => {
+      expect.assertions(1);
+      const parts = [{ _id: 'p', owner: BOB }, { _id: 'p', owner: EVE }];
+      await setAlice({ parts });
+
+      const error = await save({ parts: change(parts.map((part) => ({ ...part, owner: null }))) })
+        .then(() => null, ({ status }) => status);
+
+      expect(error ?? (await storedAt('parts')).map(({ owner }) => owner))
+        .toStrictEqual(expected);
+    });
+
     it('leaves a flattened list that is not sent as stored', async () => {
       expect.assertions(1);
       const { _id } = await Flat.create({ details: { pals: [BOB, CAROL], note: 'n' } });

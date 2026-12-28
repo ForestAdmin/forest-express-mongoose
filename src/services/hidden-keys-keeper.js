@@ -118,22 +118,21 @@ function pairElements(name, stored, served, sent, isDeclared) {
   if (!sent.some(hasId)) return pairByContent(name, stored, served, sent, isDeclared);
 
   // Written as JSON sends them back, an id being an object or a date at times.
-  const textOfId = (id) => JSON.stringify(id);
-  const indexes = new Map(served.map((element, index) => [textOfId(element?._id), index]));
+  const placesById = (elements) => _.groupBy([...elements.keys()], (place) => (
+    hasId(elements[place]) ? JSON.stringify(elements[place]._id) : ''));
+  const sentById = placesById(sent);
   const pairs = new Map();
-  sent.forEach((element, at) => {
-    const id = hasId(element) && textOfId(element._id);
-    if (!indexes.has(id)) return;
-    pairs.set(at, indexes.get(id));
-    // A copy of an element is another one.
-    indexes.delete(id);
+  Object.entries(placesById(served)).forEach(([id, from]) => {
+    const to = sentById[id] ?? [];
+    if (id && from.length === 1) {
+      // A copy of an element is another one.
+      if (to.length) pairs.set(to[0], from[0]);
+      return;
+    }
+    // Those stored without an id come back without one, as new ones do.
+    pairByContent(name, _.at(stored, from), _.at(served, from), _.at(sent, to), isDeclared)
+      .forEach((index, at) => pairs.set(to[at], from[index]));
   });
-
-  // Those stored without an id come back without one, as new ones do.
-  const [from, to] = [served, sent]
-    .map((elements) => [...elements.keys()].filter((index) => !hasId(elements[index])));
-  pairByContent(name, _.at(stored, from), _.at(served, from), _.at(sent, to), isDeclared)
-    .forEach((index, at) => pairs.set(to[at], from[index]));
   return pairs;
 }
 
