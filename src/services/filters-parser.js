@@ -170,8 +170,10 @@ function FiltersParser(model, timezone, options, user) {
       return Array.isArray(value) ? value.map((one) => parse(one)) : parse(value);
     }));
     if (parsed.length && parsed.every(_.isError)) throw parsed[0];
-    return _.uniqWith(parsed
-      .filter((key) => !_.isError(key) && !_.castArray(key).some(Number.isNaN)), _.isEqual);
+    // One a type reads as nothing, as a date or a boolean does of an id, names no key of that type.
+    const isRead = (key) => _.castArray(key).every((one, index) => (_.isNil(one)
+      ? _.isNil(_.castArray(value)[index]) : !Number.isNaN(one.valueOf())));
+    return _.uniqWith(parsed.filter((key) => !_.isError(key) && isRead(key)), _.isEqual);
   };
 
   this.getParserForField = async (key) => {
@@ -484,6 +486,10 @@ function FiltersParser(model, timezone, options, user) {
     const visibleAmong = (keys) => (references.length > 1
       ? this.sharedKeysAmong(keys, types, scopes, references)
       : FiltersParser.relatedKeysAmong({ reference: references[0] }, scopes[0], keys, options));
+
+    // Where some kinds hold plain values, a list is not compared as a whole.
+    if (references.includes(null) && Array.isArray(condition.value)
+      && ['equal', 'not', 'not_equal'].includes(condition.operator)) return MATCHES_NO_ROW;
 
     const lists = listFieldsAlong(path, condition.field);
     if (Array.isArray(declared.type) || lists.length) {

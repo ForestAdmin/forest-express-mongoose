@@ -99,6 +99,10 @@ describe('service > scope of the references held by nested objects and several k
       },
       Kept: { gone: { type: String, ref: 'ErTag' } },
       Found: { place: ref },
+      Tied: { tie: ref },
+      Noted: { tie: String },
+      Dated: { tie: Date },
+      Checked: { tie: Boolean },
     }).forEach(([kind, fields]) => events.discriminator(kind, new Schema(fields, withoutId)));
     mongoose.model('ErCode', new Schema({ _id: String, open: Boolean }), 'er_codes');
     mongoose.model('ErTag', new Schema({ _id: String }), 'er_tags');
@@ -841,6 +845,42 @@ describe('service > scope of the references held by nested objects and several k
       await setAlice({ events: [{ kind: 'Named', mix: 'abc' }] });
 
       expect(await count('events:mix', 'in', 'other, abc')).toBe(1);
+    });
+
+    it.each([['Noted', 'red'], ['Dated', new Date(0)], ['Checked', true]])(
+      'answers alike for two hidden keys at a path that holds plain values in other kinds: %s',
+      async (kind, tie) => {
+        expect.assertions(1);
+        const answers = [];
+        const values = [ALICE, BOB, EVE].flatMap((key) => [key, [key], [key, 'red'], [ALICE, key]]);
+        // eslint-disable-next-line no-restricted-syntax
+        for (const held of [BOB, EVE]) {
+          // eslint-disable-next-line no-await-in-loop
+          await setAlice({ events: [{ kind: 'Tied', tie: held }] });
+          // eslint-disable-next-line no-await-in-loop
+          await Client.updateOne({ _id: CAROL }, { events: [{ kind: 'Tied', tie: held }, { kind, tie }] });
+          // eslint-disable-next-line no-await-in-loop
+          answers.push(await Promise.all(['equal', 'not_equal', 'not', 'in', 'not_in']
+            .flatMap((operator) => values.map((value) => count('events:tie', operator, value)))));
+        }
+        expect(answers[0]).toStrictEqual(answers[1]);
+      },
+    );
+
+    it('finds the plain values some kinds hold where others hold a key', async () => {
+      expect.assertions(3);
+      await setAlice({ events: [{ kind: 'Tied', tie: BOB }, { kind: 'Noted', tie: 'red' }] });
+      expect(await count('events:tie', 'equal', 'red')).toBe(1);
+      expect(await count('events:tie', 'contains', 're')).toBe(1);
+      expect(await count('events:tie', 'equal', BOB)).toBe(0);
+    });
+
+    it('reads no empty date or boolean in a key', async () => {
+      expect.assertions(1);
+      scopes = {};
+      await setAlice({ events: [{ kind: 'Dated', tie: new Date(0) }] });
+      await Client.updateOne({ _id: CAROL }, { events: [{ kind: 'Tied', tie: DAVE }] });
+      expect(await count('events:tie', 'equal', DAVE)).toBe(1);
     });
 
     it('compares a whole list at a path several kinds share', async () => {
