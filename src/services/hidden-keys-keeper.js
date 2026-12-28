@@ -17,6 +17,8 @@ import { isDatabaseError, isDuplicateKey, isRefusedSave } from './errors';
  */
 
 const hasId = (element) => !_.isNil(element?._id);
+// Not every sender gives the id of an element back.
+const withoutId = (element) => (_.isPlainObject(element) ? _.omit(element, '_id') : element);
 
 /*
  * The fields known of a value are nested maps of names: paths written out are slow to compare when
@@ -94,8 +96,6 @@ function locate(from, to) {
 function pairByContent(name, stored, served, sent, declared) {
   // The interface leaves out the fields the schema does not declare.
   const known = [declared, addFieldsIn(sent, { fields: new Map() })].filter(Boolean);
-  // Not every sender gives the id of an element back.
-  const withoutId = (element) => (_.isPlainObject(element) ? _.omit(element, '_id') : element);
   const textsOf = (elements, read) => elements
     .map((element) => String(JSON.stringify(read(withoutId(element)))));
   let [from, to] = [served, sent].map((elements) => textsOf(elements, _.identity));
@@ -152,36 +152,31 @@ function pairByContent(name, stored, served, sent, declared) {
 /*
  * Likewise for a list custom code read as stored, which sends back the keys the user may not see:
  * nothing is refused, as an element holding its key needs none put back. One left without its key
- * is paired when its content or its place tells which it was.
+ * is paired by its content, or by its place when it is the only one changed.
  */
 function pairAsStored(stored, served, sent, shown) {
-  const textsOf = (elements) => elements
-    .map((element) => JSON.stringify(comparable(element, [WHOLE])));
-  const placesByText = (texts) => _.groupBy([...texts.keys()], (index) => texts[index]);
+  const textOf = (element) => JSON.stringify(comparable(withoutId(element), [WHOLE]));
+  // An id counts when it is itself a key the user may not see.
+  const storedText = (element, index) => (_.isEqual(element?._id, served[index]?._id)
+    ? textOf(element) : JSON.stringify(comparable(element, [WHOLE])));
   const free = new Set(stored.keys());
-  const storedByText = placesByText(textsOf(stored));
-  const changed = textsOf(sent).flatMap((text, at) => {
+  const storedTexts = stored.map(storedText);
+  const storedByText = _.groupBy([...free], (index) => storedTexts[index]);
+  const changed = sent.map(textOf).flatMap((text, at) => {
     const same = storedByText[text]?.shift();
     free.delete(same);
     return same === undefined ? [at] : [];
   });
+  if (changed.length === 1 && stored.length === sent.length && free.has(changed[0])) {
+    return new Map([[changed[0], changed[0]]]);
+  }
 
-  const servedTexts = textsOf(served);
-  const shownTexts = textsOf(shown);
+  const servedTexts = served.map(textOf);
   const freeByText = _.groupBy([...free], (index) => servedTexts[index]);
-  const isSole = changed.length === 1 && free.size === 1;
   const pairs = new Map();
   changed.forEach((at) => {
-    const alike = (freeByText[shownTexts[at]] ?? []).filter((index) => free.has(index));
-    const candidates = [
-      ...(alike.length === 1 ? alike : []),
-      ...(isSole ? free : []),
-      ...(stored.length === sent.length ? [at] : []),
-    ];
-    const index = candidates.find((one) => free.has(one));
-    if (index === undefined) return;
-    pairs.set(at, index);
-    free.delete(index);
+    const alike = freeByText[textOf(shown[at])];
+    if (alike?.length === 1) pairs.set(at, alike.pop());
   });
   return pairs;
 }
@@ -302,10 +297,11 @@ async function readRecord(model, recordId, user, timezone) {
   return { stored, served };
 }
 
-// The objects of a value, each with its copy without the keys the user may not see.
+// The objects and lists of a value, each with its copy without the keys the user may not see.
 function addShown(value, shown, shownOf) {
   if (value === shown || !_.isObject(shown)) return shownOf;
   if (Array.isArray(value)) {
+    shownOf.set(value, shown);
     // Only a list of keys is copied shorter.
     if (value.length === shown.length) {
       value.forEach((held, index) => addShown(held, shown[index], shownOf));
@@ -378,11 +374,16 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
  * saved whole: what only its former kind declares would otherwise stay stored.
  */
 export async function replaceChangedKinds(model, recordId, update, user, timezone) {
+  if (!user) return update;
+
+  const holdsReferences = (place) => place && typesAt(model, place.replace(/\.\d+(?=\.|$)/g, ''))
+    .some((type) => referencesBeneath(type).length);
   const places = _.uniq(Object.keys(update).map((name) => name.split('.').slice(0, -1).join('.')))
+    .filter(holdsReferences)
     .map((place) => ({
       place,
-      kindFields: place ? kindsAt(model, place).map(({ kindField }) => kindField)
-        .filter((kindField) => update[`${place}.${kindField}`] !== undefined) : [],
+      kindFields: kindsAt(model, place).map(({ kindField }) => kindField)
+        .filter((kindField) => update[`${place}.${kindField}`] !== undefined),
     }))
     .filter(({ kindFields }) => kindFields.length);
   if (!places.length) return update;
@@ -400,7 +401,7 @@ export async function replaceChangedKinds(model, recordId, update, user, timezon
       || _.isEqual(held, shown) || isSameKind()) return changes;
 
     const sent = Object.entries(changes).filter(([name]) => isWithin(name))
-      .reduce((whole, [name, value]) => set(name.slice(place.length + 1), value, whole), shown);
+      .reduce((whole, [name, value]) => set(name.slice(place.length + 1).split('.'), value, whole), shown);
     return {
       ..._.pickBy(changes, (_value, name) => !isWithin(name)),
       [place]: withHiddenKeys(held, shown, sent, place, contextOf(model)),
@@ -421,7 +422,10 @@ export async function withoutHiddenKeys(error, sent, saved, {
     const record = await readRecord(model, recordId, user, timezone).catch(() => null);
     if (record && _.isEqual(record.stored, record.served)) return error;
     // MongoDB writes out what is stored beside the place it cannot update.
-    Interface.logger.error(`Cannot update the ${utils.getModelName(model)} #${recordId}: ${error}`);
+    const name = utils.getModelName(model);
+    Interface.logger.error(
+      `Cannot update the ${name} #${recordId} because of an unexpected issue: ${error}`,
+    );
     return Object.assign(new Error('The changes could not be saved.'), { name: error.name, ..._.pick(error, ['code']) });
   }
 

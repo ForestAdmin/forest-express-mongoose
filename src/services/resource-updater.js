@@ -59,8 +59,8 @@ class ResourceUpdater {
       const error = await withoutHiddenKeys(cause, this._record, saved, {
         model: this._model, recordId, user: this._user, timezone: this._params.timezone,
       });
-      // Answered without an agent log.
-      if (isRefusedSave(error)) throw error;
+      // Answered without an agent log, or already logged.
+      if (isRefusedSave(error) || error !== cause) throw error;
       Interface.logger.error(`Cannot update the ${modelName} #${recordId} because of an unexpected issue: ${error}`);
       throw error;
     }

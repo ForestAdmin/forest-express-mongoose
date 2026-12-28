@@ -65,6 +65,7 @@ describe('service > scope of the references held by nested objects and several k
       groups: [new Schema({ pals: [ref] }, withoutId)],
       teams: { type: Map, of: [ref] },
       notes: [note],
+      marks: [new Schema({ text: String }, { _id: false, discriminatorKey: 'kind' })],
       seats: [new Schema({
         role: String,
         tags: [String],
@@ -88,6 +89,8 @@ describe('service > scope of the references held by nested objects and several k
       Labelled: { on: { type: String, ref: 'ErTag' }, body: { owner: String } },
       Bare: {},
     }).forEach(([kind, fields]) => Client.schema.path('notes').discriminator(kind, new Schema(fields, withoutId)));
+    ['Bare', 'Other'].forEach((kind) => (
+      Client.schema.path('marks').discriminator(kind, new Schema({}, withoutId))));
     const events = Client.schema.path('events');
     const [part, samePart, otherPart] = [ref, ref, String].map((owner) => (
       new Schema({ inner: new Schema({ owner }, withoutId) }, withoutId)));
@@ -879,6 +882,10 @@ describe('service > scope of the references held by nested objects and several k
       ['one added', [{ label: 'new' }, ...steps], [{ label: 'new' }, ...steps]],
       ['one key left empty', [{ ...a, owner: null }, b, c, d], steps],
       ['one key left empty in an edited row', [{ label: 'x', owner: null }, b, c, d], [{ ...a, label: 'x' }, b, c, d]],
+      ['the first removed and another added at the end', [b, c, d, { label: 'new' }], [b, c, d, { label: 'new' }]],
+      ['one added first and the last removed', [{ label: 'new' }, a, b, c], [{ label: 'new' }, a, b, c]],
+      ['two moved and edited, a key left empty', [{ ...b, label: 'x' }, { label: 'y', owner: null }, c, d], [{ ...b, label: 'x' }, { label: 'y', owner: null }, c, d]],
+      ['one edited beside one whose key is left empty', [{ label: 'x' }, { label: 'a' }, c, d, b], [{ label: 'x' }, a, c, d, b]],
     ])('saves a list without ids %s', async (_name, sent, expected) => {
       expect.assertions(1);
       await setAlice({ steps });
@@ -886,6 +893,40 @@ describe('service > scope of the references held by nested objects and several k
       await saveAsCustom({ steps: sent });
 
       expect(await storedAt('steps')).toStrictEqual(expected);
+    });
+
+    it('puts no key of one row in the list of another moved in its place', async () => {
+      expect.assertions(1);
+      await setAlice({ groups: [{ pals: [BOB] }, { pals: [CAROL] }] });
+
+      await saveAsCustom({ groups: [{ pals: [CAROL, DAVE] }, { pals: [BOB, DAVE] }] });
+
+      expect(await storedAt('groups')).toStrictEqual([{ pals: [CAROL, DAVE] }, { pals: [BOB, DAVE] }]);
+    });
+
+    it('keeps a key left empty in a row stored with an id and sent without', async () => {
+      expect.assertions(1);
+      await setAlice({
+        lines: [
+          { owner: EVE, quantity: 1 },
+          { owner: BOB, quantity: 2 },
+          { owner: CAROL, quantity: 3 },
+        ],
+      });
+
+      await saveAsCustom({ lines: [{ owner: EVE, quantity: 1 }, { owner: null, quantity: 2 }] });
+
+      expect(await storedAt('lines')).toMatchObject([{ owner: EVE, quantity: 1 }, { owner: BOB, quantity: 2 }]);
+    });
+
+    it('saves a list of lists unchanged', async () => {
+      expect.assertions(1);
+      const grid = [[BOB, CAROL], [EVE], [CAROL]];
+      await setAlice({ grid });
+
+      await saveAsCustom({ grid });
+
+      expect(await storedAt('grid')).toStrictEqual(grid);
     });
 
     it('keeps the keys of two rows that look alike with their row', async () => {
@@ -967,13 +1008,27 @@ describe('service > scope of the references held by nested objects and several k
     });
   });
 
+  it.each([
+    ['a user', undefined, { 'notes.0.kind': 'Bare' }],
+    ['a reference beneath', user, { 'marks.0.kind': 'Bare' }],
+  ])('reads nothing more to change a kind without %s', async (_name, by, values) => {
+    expect.assertions(1);
+    await setAlice({ notes: [{ kind: 'Linked' }], marks: [{ kind: 'Other' }] });
+    jest.spyOn(ResourceUpdater.prototype, '_isAllowed').mockResolvedValueOnce(true);
+    const aggregate = jest.spyOn(Client, 'aggregate').mockClear();
+
+    await new ResourceUpdater(Client, { timezone, recordId: ALICE }, values, by).perform();
+
+    expect(aggregate).not.toHaveBeenCalled();
+  });
+
   it('answers without its values an error of the database', async () => {
     expect.assertions(4);
     const logger = jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
     await setAlice({ lines: [{ owner: BOB }] });
 
     expect(await refusal({ 'lines.quantity': 5 })).toBe('MongoServerError: The changes could not be saved.');
-    expect(logger).toHaveBeenCalledWith(expect.stringContaining('Cannot create field'));
+    expect(logger.mock.calls).toStrictEqual([[expect.stringContaining('Cannot create field')]]);
 
     await setAlice({ lines: [{ owner: CAROL }] });
 
@@ -1039,6 +1094,16 @@ describe('service > scope of the references held by nested objects and several k
       scopes = {};
 
       expect(await countCars('tag', 'equal', BOB)).toBe(1);
+    });
+
+    it('groups by the plain values that other kinds hold there', async () => {
+      expect.assertions(1);
+      await Base.create([{ word: 'plain' }, { word: 'plain' }]);
+      const { value } = await new PieStatGetter(
+        Base, { timezone, groupByFieldName: 'word', aggregator: 'Count' }, null, user,
+      ).perform();
+
+      expect(json(value)).toStrictEqual([{ key: 'plain', value: 2 }, { key: null, value: 1 }]);
     });
 
     it('searches the texts of a field that a kind stores as another type', async () => {
@@ -1363,6 +1428,18 @@ describe('service > scope of the references held by nested objects and several k
       expect(await slices('buyer:friends')).toStrictEqual([{ key: [BOB, CAROL], value: 1 }]);
     });
 
+    it('groups by a field of each related record of a list without a scope', async () => {
+      expect.assertions(1);
+      scopes = {};
+      await Client.deleteMany({ _id: { $nin: [ALICE, BOB] } });
+      await setAlice({ friends: [BOB] });
+      const { value } = await new PieStatGetter(Client, {
+        timezone, groupByFieldName: 'friends:name', aggregator: 'Count',
+      }, null, user).perform();
+
+      expect(json(value)).toContainEqual({ key: ['Bob'], value: 1 });
+    });
+
     it('adds the decimals of the slices left with the same label', async () => {
       expect.assertions(1);
       await Order.create({ buyer: CAROL, amount: '2.5' });
@@ -1420,6 +1497,8 @@ describe('service > scope of the references held by nested objects and several k
     ['a map of lists', { teams: { red: [BOB, CAROL] } }, { teams: { red: [CAROL] } }],
     ['an object of an unknown kind, where it leaves the visible one', { events: [{ kind: 'Removed', target: BOB }, { kind: 'Removed', target: CAROL }] },
       { events: [{ kind: 'Removed', target: null }, { kind: 'Removed', target: CAROL }] }],
+    ['an object of an unknown kind, where it leaves what no collection with a scope holds',
+      { events: [{ kind: 'Removed', any: 'x' }] }, { events: [{ kind: 'Removed', any: 'x' }] }],
   ])('leaves out the hidden keys of %s', async (_name, held, expected) => {
     expect.assertions(1);
 

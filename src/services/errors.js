@@ -28,7 +28,9 @@ exports.isRefusedSave = (error) => ['ValidationError', 'CastError'].includes(err
   || exports.isDuplicateKey(error);
 
 // An error MongoDB answers with, rather than one of the connection to it.
-exports.isDatabaseError = (error) => ['MongoServerError', 'MongoBulkWriteError'].includes(error.name);
+exports.isDatabaseError = (error) => [
+  'MongoServerError', 'MongoBulkWriteError', 'MongoError',
+].includes(error.name);
 
 exports.NoMatchingOperatorError = NoMatchingOperatorError;
 exports.InvalidFiltersFormatError = InvalidFiltersFormatError;

@@ -175,7 +175,8 @@ const joinedReferences = (model, schema) => (schema?.fields ?? []).filter(isJoin
   .filter(([path]) => !typesAt(model, path).some(({ instance }) => instance === 'Map'));
 
 // A path the Forest schema declares has the reference named there. Another has several when it
-// depends on the kind of an object whose kind is unknown: each place is then `isShared`.
+// depends on the kind of an object whose kind is unknown: each place is then `isShared`. It is
+// also added without a reference where other kinds hold a plain value.
 function placesOf(record, declared, find) {
   const references = new Map(declared.map(([path, reference]) => [path, new Set([reference])]));
   const isDeclared = new Set(references.keys());
@@ -189,7 +190,7 @@ function placesOf(record, declared, find) {
     if (_.isNil(value)) return [];
     const isList = Array.isArray(value);
     const values = isList ? Array.from(value) : [value];
-    return [...names].map((reference) => ({
+    return _.compact([...names]).map((reference) => ({
       path, reference, isList, isShared: names.size > 1, values,
     }));
   });
@@ -218,7 +219,9 @@ export const referencesInValue = (model, schema, path, name, holder) => placesOf
     .map(([joined, reference]) => [`${name}${joined.slice(path.length)}`, reference]),
   (add) => {
     if (isInId(path)) return;
-    typesAt(model, path).forEach((type) => findAt(type, name, holder, add));
+    const types = typesAt(model, path);
+    types.forEach((type) => findAt(type, name, holder, add));
+    if (_.uniq(types.map((type) => referencesOf(type).length)).length > 1) add(name, null);
     embeddedSchemas(model).flatMap((kind) => typesBeneathIn(kind, path))
       .filter(([rest]) => !isMapElement(rest))
       .forEach(([rest, type]) => findAt(type, `${name}${rest}`, holder, add));
