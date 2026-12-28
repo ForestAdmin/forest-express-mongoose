@@ -32,7 +32,7 @@ describe('service > scope of the references held by nested objects and several k
     const ref = { type: 'ObjectId', ref: 'ErClient' };
     const code = { type: String, ref: 'ErCode' };
     const withoutId = { _id: false };
-    const note = new Schema({ on: String, body: { text: String } }, { _id: false, discriminatorKey: 'kind' });
+    const note = new Schema({ on: String, about: String, body: { text: String } }, { _id: false, discriminatorKey: 'kind' });
     const event = new Schema({ label: String, by: ref }, { discriminatorKey: 'kind', _id: false });
     const clientSchema = new Schema({
       name: String,
@@ -60,6 +60,7 @@ describe('service > scope of the references held by nested objects and several k
       lost: [{ type: Schema.Types.ObjectId, ref: 'ErMissing' }],
       spots: { type: Map, of: event },
       grid: [[ref]],
+      aliases: [{ type: String, ref: 'ErClient' }],
       groups: [new Schema({ pals: [ref] }, withoutId)],
       teams: { type: Map, of: [ref] },
       notes: [note],
@@ -74,6 +75,7 @@ describe('service > scope of the references held by nested objects and several k
         days: [Date],
         by: { owner: ref },
         client: { _id: ref, name: String },
+        code: { type: String, ref: () => 'ErCode' },
       }, withoutId)],
       members: [new Schema({ _id: ref, role: String })],
     });
@@ -81,7 +83,7 @@ describe('service > scope of the references held by nested objects and several k
     clientSchema.pre('findOneAndUpdate', () => { if (hookError) throw hookError; });
     Client = mongoose.model('ErClient', clientSchema, 'er_clients');
     Object.entries({
-      Linked: { on: { type: String, ref: 'ErClient' }, body: { owner: ref } },
+      Linked: { on: { type: String, ref: 'ErClient' }, about: ref, body: { owner: ref } },
       Labelled: { on: { type: String, ref: 'ErTag' }, body: { owner: String } },
       Bare: {},
     }).forEach(([kind, fields]) => Client.schema.path('notes').discriminator(kind, new Schema(fields, withoutId)));
@@ -620,6 +622,15 @@ describe('service > scope of the references held by nested objects and several k
       expect(await refusalOf(EVE)).toBe('The value of "pals" is not valid.');
     });
 
+    it('follows the elements moved that differ by the type of a value alone', async () => {
+      expect.assertions(1);
+      await setAlice({ seats: [{ settings: { on: true }, by: { owner: BOB } }, { settings: { on: 'true' }, by: { owner: EVE } }] });
+
+      await save({ seats: [{ settings: { on: 'true' }, by: { owner: null } }, { settings: { on: true }, by: { owner: null } }] });
+
+      expect((await storedAt('seats')).map(({ by }) => by.owner)).toStrictEqual([EVE, BOB]);
+    });
+
     it('keeps the hidden keys of a record a hook of the project leaves out', async () => {
       expect.assertions(1);
       await setAlice({ meta: { owner: BOB, note: 'n' } });
@@ -934,6 +945,34 @@ describe('service > scope of the references held by nested objects and several k
       await setAlice({ events: [{ kind: 'Dated', tie: new Date(0) }] });
       await Client.updateOne({ _id: CAROL }, { events: [{ kind: 'Tied', tie: DAVE }] });
       expect(await count('events:tie', 'equal', DAVE)).toBe(1);
+    });
+
+    it('compares a whole list of texts naming records by their ObjectId', async () => {
+      expect.assertions(5);
+      await setAlice({ aliases: [CAROL, BOB] });
+
+      expect(await count('aliases', 'equal', CAROL)).toBe(1);
+      expect(await count('aliases', 'equal', [CAROL])).toBe(1);
+      expect(await count('aliases', 'equal', [CAROL, BOB])).toBe(0);
+      expect(await count('aliases', 'not_equal', [CAROL])).toBe(2);
+      expect(await count('aliases', 'equal', BOB)).toBe(0);
+    });
+
+    it('searches the texts of a list, not the keys that may be hidden', async () => {
+      expect.assertions(5);
+      const found = (search) => new ResourcesGetter(Client, null, {
+        timezone, search, searchExtended: '1',
+      }, user).count();
+      await setAlice({ notes: [{ kind: 'Linked', on: BOB }, { about: 'red' }], seats: [{ role: 'chair', code: 'abc' }] });
+
+      expect(await found('chair')).toBe(1);
+      expect(await found('red')).toBe(1);
+      expect(await found('abc')).toBe(0);
+      expect(await found(BOB.slice(0, 23))).toBe(0);
+
+      scopes = {};
+
+      expect(await found(BOB.slice(0, 23))).toBe(1);
     });
 
     it('compares a whole list at a path several kinds share', async () => {

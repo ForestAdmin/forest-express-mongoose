@@ -50,6 +50,8 @@ function asInterfaceSends(value, type) {
   }
   if (type === 'Boolean') return String(/^(true|t|1)$/i.test(String(value)));
   if (type === 'Date') return new Date(value).toJSON() ?? undefined;
+  // One of no declared type is sent as it is.
+  if (!type || type === 'Json') return value;
   return String(value);
 }
 

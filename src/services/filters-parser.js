@@ -483,9 +483,7 @@ function FiltersParser(model, timezone, options, user) {
         options,
       ));
 
-    const visibleAmong = (keys) => (references.length > 1
-      ? this.sharedKeysAmong(keys, types, scopes, references)
-      : FiltersParser.relatedKeysAmong({ reference: references[0] }, scopes[0], keys, options));
+    const visibleAmong = (keys) => this.sharedKeysAmong(keys, types, scopes, references);
 
     // Where some kinds hold plain values, a list is not compared as a whole.
     if (references.includes(null) && Array.isArray(condition.value)

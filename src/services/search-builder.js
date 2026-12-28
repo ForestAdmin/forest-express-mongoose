@@ -26,8 +26,12 @@ function SearchBuilder(model, opts, params, searchFields, user) {
       // Those of embedded objects, which are no field of their own.
       ...Object.entries(model.schema.paths).flatMap(([path, type]) => [
         ...referencesOf(type).map((reference) => [path, reference]),
-        ...Object.entries(type.schema?.paths ?? {}).flatMap(([name, held]) => (
-          referencesOf(held).map((reference) => [`${path}.${name}`, reference]))),
+        // Some kinds of objects may declare as a reference what the others search as a value.
+        ...[type.schema, ...Object.values(type.schema?.discriminators ?? {})]
+          .flatMap((embedded) => Object.entries(embedded?.paths ?? {}))
+          .filter(([name, held]) => held.instance === (type.schema.path(name) ?? held).instance)
+          .flatMap(([name, held]) => (
+            referencesOf(held).map((reference) => [`${path}.${name}`, reference]))),
       ]),
     ].filter(([, reference]) => reference);
     const hiding = await Promise.all(_.uniq(references.map(([, reference]) => reference))
@@ -91,7 +95,8 @@ function SearchBuilder(model, opts, params, searchFields, user) {
             field.type[0].fields.forEach((subField) => {
               const query = {};
               if (subField.type === 'String'
-                && !utils.getReferencedModelName(value.schema.path(subField.field))) {
+                && !value.schema.path(subField.field)?.options?.ref
+                && !referencesHidingRecords.has(`${key}.${subField.field}`)) {
                 query[subField.field] = searchRegexp;
                 elemMatch.$elemMatch.$or.push(query);
               } else if (subField.type === 'Number'
