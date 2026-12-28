@@ -642,15 +642,14 @@ describe('service > scope of the references a record holds in lists and embedded
     });
 
     it('follows the elements of a list that moved or were removed', async () => {
-      expect.assertions(2);
+      expect.assertions(1);
       const served = json(await getAlice());
 
-      await save({ lines: [{ quantity: 5 }, served.lines[0]], steps: [served.steps[0]] });
+      await save({ lines: [{ quantity: 5 }, served.lines[0]] });
 
-      const { lines, steps } = await stored();
+      const { lines } = await stored();
       expect(lines.map(({ owner, quantity }) => [owner, quantity]))
         .toStrictEqual([[undefined, 5], [BOB, 1]]);
-      expect(steps).toStrictEqual([{ owner: BOB, label: 'a' }]);
     });
 
     it('keeps the hidden keys of the lists and objects not sent back', async () => {
@@ -666,33 +665,12 @@ describe('service > scope of the references a record holds in lists and embedded
     });
 
     it.each([
-      ['edited in place', ([first, second]) => [{ ...first, label: 'edited' }, second],
-        [['edited', BOB], ['b', CAROL]]],
-      ['a hidden one removed', ([, second]) => [second], [['b', CAROL]]],
-      ['a visible one removed beside an added one', ([first]) => [{ label: 'new' }, first],
-        [['new', undefined], ['a', BOB]]],
-      ['edited in every field', ([first, second]) => [
-        { ...first, label: 'edited', quantity: 9 }, second,
-      ], [['edited', BOB], ['b', CAROL]]],
-    ])('follows elements that have no id: %s', async (_change, change, expected) => {
-      expect.assertions(1);
-      await Client.updateOne({ _id: ALICE }, {
-        steps: [
-          { label: 'a', quantity: 1, owner: BOB }, { label: 'b', quantity: 2, owner: CAROL },
-        ],
-      });
-
-      await save({ steps: change(json(await getAlice()).steps) });
-
-      expect((await stored()).steps.map(({ label, owner }) => [label, owner]))
-        .toStrictEqual(expected);
-    });
-
-    it.each([
       ['edited beside an added one', ([first, second]) => [
         { ...first, label: 'edited' }, second, { label: 'new' },
       ]],
       ['removed beside an added one', ([, second]) => [second, { label: 'new', owner: null }]],
+      ['edited in place', ([first, second]) => [{ ...first, label: 'edited' }, second]],
+      ['removed', ([, second]) => [second]],
     ])('refuses a save that does not tell which element is which: %s', async (_change, change) => {
       expect.assertions(2);
       const steps = [{ label: 'a', quantity: 1, owner: BOB }, { label: 'b', quantity: 2, owner: CAROL }];
@@ -714,14 +692,11 @@ describe('service > scope of the references a record holds in lists and embedded
       })).rejects.toMatchObject({ status: 400 });
     }, 5000);
 
-    it('follows elements sent back without their id', async () => {
+    it('refuses elements moved without their id', async () => {
       expect.assertions(1);
       const [first, second] = json(await getAlice()).lines.map(({ _id, ...line }) => line);
 
-      await save({ lines: [second, first] });
-
-      expect((await stored()).lines.map(({ owner, quantity }) => [owner, quantity]))
-        .toStrictEqual([[CAROL, 2], [BOB, 1]]);
+      await expect(save({ lines: [second, first] })).rejects.toMatchObject({ status: 400 });
     });
 
     it('stores a key once when the scope can no longer be checked', async () => {
