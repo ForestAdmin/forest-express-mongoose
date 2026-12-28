@@ -1,5 +1,4 @@
 import _ from 'lodash';
-import { set } from 'lodash/fp';
 import Interface from 'forest-express';
 import createError from 'http-errors';
 import Flattener from './flattener';
@@ -88,6 +87,14 @@ function locate(from, to) {
   });
 }
 
+const tooManyChanges = (name) => createError(400, `Your changes to "${name}" were not saved, because there are too many at once `
+  + 'or someone else changed the list. Reload the page, then make one change at a time: edit, '
+  + 'add or remove a row, and save before the next change.');
+
+const removedAlike = (name) => createError(400, `The row was not removed from "${name}", because another row looks the same to you and `
+  + 'they may differ in data you cannot see. Reload the page, edit the row you want to remove so '
+  + 'that it is different, save, then remove it. Or ask someone with more access to remove it.');
+
 /*
  * Pairs the elements of a list that have no id. One change at a time always tells which is which:
  * an element edited is at its place, and those that were not edited read the same. A save that
@@ -135,74 +142,138 @@ function pairByContent(name, stored, served, sent, declared) {
     if (isNoneLost || (isOnlyRemoving && (!places.length || isSameStored()))) {
       places.slice(0, alike.length).forEach((at, rank) => pairs.set(at, alike[rank]));
     } else if (!isOnlyRemoving) {
-      throw createError(400, `Your changes to "${name}" were not saved, because there are too many at once `
-        + 'or someone else changed the list. Reload the page, then make one change at a time: edit, '
-        + 'add or remove a row, and save before the next change.');
+      throw tooManyChanges(name);
     } else if (isInOrder && places.every((at) => earliest[at] === latest[at])) {
       places.forEach((at) => pairs.set(at, earliest[at]));
     } else {
-      throw createError(400, `The row was not removed from "${name}", because another row looks the same to you and `
-        + 'they may differ in data you cannot see. Reload the page, edit the row you want to remove so '
-        + 'that it is different, save, then remove it. Or ask someone with more access to remove it.');
+      throw removedAlike(name);
     }
   });
   return pairs;
+}
+
+const textOf = (value) => JSON.stringify(comparable(withoutId(value), [WHOLE]));
+
+// The places of the elements of a list that hold a key the user may not see. Only a list of keys
+// is served shorter than stored.
+function hiddenPlaces(stored, served) {
+  let shown = 0;
+  return [...stored.keys()].filter((index) => {
+    if (stored.length === served.length) return !_.isEqual(stored[index], served[index]);
+    if (shown >= served.length || !_.isEqual(stored[index], served[shown])) return true;
+    shown += 1;
+    return false;
+  });
+}
+
+// Whether a value sent has every key the user may not see where the stored one holds it.
+function hasHiddenKeys(stored, served, sent) {
+  if (_.isEqual(stored, served)) return true;
+  if (_.isNil(sent)) return false;
+  if (Array.isArray(stored) && served) {
+    // eslint-disable-next-line no-use-before-define
+    return Array.isArray(sent) && !matchHiddenKeys(stored, served, sent).lost.length;
+  }
+  if (!served || !_.isPlainObject(stored)) return textOf(stored) === textOf(sent);
+  return Object.keys(stored)
+    .every((name) => hasHiddenKeys(stored[name], served[name], sent[name]));
+}
+
+const leavesOf = (value) => (Array.isArray(value) || _.isPlainObject(value)
+  ? Object.values(value).flatMap(leavesOf) : [JSON.stringify(value)]);
+
+// The places of the elements holding a hidden key that no element sent has, and those of the
+// elements sent that have none of them. Each element sent counts once.
+function matchHiddenKeys(stored, served, sent) {
+  const free = new Set(sent.keys());
+  // Read by the keys they hold, as comparing each with every other is slow in a long list.
+  const placesByLeaf = new Map();
+  sent.forEach((element, at) => new Set(leavesOf(element)).forEach((leaf) => {
+    if (!placesByLeaf.has(leaf)) placesByLeaf.set(leaf, new Set());
+    placesByLeaf.get(leaf).add(at);
+  }));
+  const lost = hiddenPlaces(stored, served).filter((index) => {
+    const shown = stored.length === served.length ? served[index] : undefined;
+    const [hidden] = _.difference(leavesOf(stored[index]), leavesOf(shown));
+    const places = placesByLeaf.get(hidden) ?? new Set();
+    const match = [...places].find((at) => {
+      if (!free.has(at)) places.delete(at);
+      return free.has(at) && hasHiddenKeys(stored[index], shown, sent[at]);
+    });
+    places.delete(match);
+    return !free.delete(match);
+  });
+  return { lost, free: [...free] };
+}
+
+// Whether a value sent has nothing where the stored one holds a key the user may not see.
+function isLeftEmpty(stored, served, sent) {
+  if (_.isEqual(stored, served)) return false;
+  if (_.isNil(sent)) return true;
+  if (!served) return false;
+  if (Array.isArray(stored)) return !hasHiddenKeys(stored, served, sent);
+  return _.isPlainObject(stored) && Object.keys(stored)
+    .some((name) => isLeftEmpty(stored[name], served[name], sent[name]));
 }
 
 /*
- * Likewise for a list custom code read as stored, which sends back the keys the user may not see:
- * nothing is refused, as an element holding its key needs none put back. One left without its key
- * is paired by its content, or by its place when it is the only one changed.
+ * Likewise for a list sent by custom code, which reads the keys the user may not see. Where every
+ * element has its key, or was removed, the list is saved as sent. One left empty is given its key
+ * back when it is the only change, and is refused otherwise. Nothing is returned where the list
+ * has none of these keys, as what the interface sent: its content tells more.
  */
-function pairAsStored(stored, served, sent, shown) {
-  const textOf = (element) => JSON.stringify(comparable(withoutId(element), [WHOLE]));
-  // An id counts when it is itself a key the user may not see.
-  const storedText = (element, index) => (_.isEqual(element?._id, served[index]?._id)
-    ? textOf(element) : JSON.stringify(comparable(element, [WHOLE])));
-  const free = new Set(stored.keys());
-  const storedTexts = stored.map(storedText);
-  const storedByText = _.groupBy([...free], (index) => storedTexts[index]);
-  const changed = sent.map(textOf).flatMap((text, at) => {
-    const same = storedByText[text]?.shift();
-    free.delete(same);
-    return same === undefined ? [at] : [];
-  });
-  if (changed.length === 1 && stored.length === sent.length && free.has(changed[0])) {
-    return new Map([[changed[0], changed[0]]]);
+function pairAsStored(name, stored, served, sent) {
+  const to = sent.map(textOf);
+  // An id counts when it is itself a hidden key.
+  const from = stored.map((element, index) => (_.isEqual(element?._id, served[index]?._id)
+    ? textOf(element) : JSON.stringify(comparable(element, [WHOLE]))));
+  if (from.length === to.length && from.filter((text, index) => text !== to[index]).length <= 1) {
+    return new Map(from.map((_text, index) => [index, index]));
   }
 
-  const servedTexts = served.map(textOf);
-  const freeByText = _.groupBy([...free], (index) => servedTexts[index]);
-  const pairs = new Map();
-  changed.forEach((at) => {
-    const alike = freeByText[textOf(shown[at])];
-    if (alike?.length === 1) pairs.set(at, alike.pop());
+  const unchanged = _.groupBy([...from.keys()], (index) => from[index]);
+  const changed = [...to.keys()].filter((at) => unchanged[to[at]]?.pop() === undefined);
+  const left = Object.values(unchanged).flat();
+  const { lost, free } = matchHiddenKeys(
+    _.at(stored, left), _.at(served, left), _.at(sent, changed),
+  );
+  const unsure = _.at(changed, free);
+  // ponytail: compares each element lost with each changed, 5 s when code removes 2,000 and edits
+  // 2,000 others in one save. Compare by the places hidden if that ever happens.
+  const isUnclear = lost.map((index) => left[index]).some((index) => {
+    const alike = textOf(served[index]);
+    return unsure.some((at) => isLeftEmpty(stored[index], served[index], sent[at]))
+      || to.some((text, at) => text === alike
+        && isLeftEmpty(stored[index], served[index], sent[at]));
   });
-  return pairs;
+  if (!isUnclear) return new Map();
+  if (lost.length === hiddenPlaces(stored, served).length) return null;
+  throw changed.length ? tooManyChanges(name) : removedAlike(name);
 }
 
 // Which served element each element sent back is. One served that none matches was removed.
-function pairElements(name, stored, served, sent, { declared, shownOf }) {
-  const pairWithoutIds = (...lists) => {
-    const shown = lists[2].map((element) => shownOf.get(element) ?? element);
-    return _.isEqual(lists[2], shown)
-      ? pairByContent(name, ...lists, name.split('.').reduce(childOf, declared))
-      : pairAsStored(...lists, shown);
-  };
+function pairElements(name, stored, served, sent, { declared, isReadAsStored }) {
+  const pairWithoutIds = (...lists) => (isReadAsStored && pairAsStored(name, ...lists))
+    || pairByContent(name, ...lists, name.split('.').reduce(childOf, declared));
   if (!sent.some(hasId)) return pairWithoutIds(stored, served, sent);
 
   // Written as JSON sends them back, an id being an object or a date at times.
-  const placesById = (elements) => _.groupBy([...elements.keys()], (place) => (
-    hasId(elements[place]) ? JSON.stringify(elements[place]._id) : ''));
+  const idOf = (element) => (hasId(element) ? JSON.stringify(element._id) : '');
+  const placesById = (elements) => _.groupBy(
+    [...elements.keys()], (place) => idOf(elements[place]),
+  );
   const sentById = placesById(sent);
   const pairs = new Map();
-  Object.entries(placesById(served)).forEach(([id, from]) => {
+  Object.entries(placesById(served)).forEach(([id, places]) => {
     const to = sentById[id] ?? [];
-    if (id && from.length === 1) {
+    if (id && places.length === 1) {
       // A copy of an element is another one.
-      if (to.length) pairs.set(to[0], from[0]);
+      if (to.length) pairs.set(to[0], places[0]);
       return;
     }
+    // Custom code sends back an id that is itself a hidden key.
+    const from = places.filter((index) => id || !isReadAsStored
+      || !hasId(stored[index]) || !sentById[idOf(stored[index])]);
     // Those stored without an id come back without one, as new ones do.
     pairWithoutIds(_.at(stored, from), _.at(served, from), _.at(sent, to))
       .forEach((index, at) => pairs.set(to[at], from[index]));
@@ -214,14 +285,8 @@ function withHiddenListKeys(stored, served, sent) {
   // Compared as JSON sends them back, an ObjectId as its text.
   const present = new Set(sent.map((key) => JSON.stringify(key)));
   const kept = [...sent];
-  let shown = 0;
-  stored.forEach((key, index) => {
-    if (shown < served.length && _.isEqual(key, served[shown])) {
-      shown += 1;
-    } else if (!present.has(JSON.stringify(key))) {
-      kept.splice(index, 0, key);
-    }
-  });
+  hiddenPlaces(stored, served).filter((index) => !present.has(JSON.stringify(stored[index])))
+    .forEach((index) => kept.splice(index, 0, stored[index]));
   return kept;
 }
 
@@ -232,7 +297,7 @@ function withHiddenListKeys(stored, served, sent) {
  * @param {(path: string) => boolean} context.isSavedAlone whether a path left out is left as stored
  * @param {(path: string) => object[]} context.kindsAt how an object tells its kind
  * @param {object} context.declared the fields the interface knows
- * @param {WeakMap} context.shownOf the objects sent with keys the user may not see, without them
+ * @param {boolean} context.isReadAsStored whether the sender reads the keys the user may not see
  */
 function withHiddenKeys(stored, served, sent, path, context) {
   if (_.isEqual(stored, served) || context.isOwnField(path)) return sent;
@@ -297,28 +362,12 @@ async function readRecord(model, recordId, user, timezone) {
   return { stored, served };
 }
 
-// The objects and lists of a value, each with its copy without the keys the user may not see.
-function addShown(value, shown, shownOf) {
-  if (value === shown || !_.isObject(shown)) return shownOf;
-  if (Array.isArray(value)) {
-    shownOf.set(value, shown);
-    // Only a list of keys is copied shorter.
-    if (value.length === shown.length) {
-      value.forEach((held, index) => addShown(held, shown[index], shownOf));
-    }
-  } else if (_.isPlainObject(value)) {
-    shownOf.set(value, shown);
-    Object.keys(value).forEach((name) => addShown(value[name], shown[name], shownOf));
-  }
-  return shownOf;
-}
-
 const contextOf = (model) => ({
   isOwnField: () => false,
   isSavedAlone: () => false,
   kindsAt: (path) => kindsAt(model, path),
   declared: declaredIn(model),
-  shownOf: new WeakMap(),
+  isReadAsStored: false,
 });
 
 /**
@@ -328,9 +377,13 @@ const contextOf = (model) => ({
 export async function keepHiddenKeys(
   model, recordId, changes, user, timezone, { isReadAsStored = false } = {},
 ) {
-  const names = Object.keys(changes).filter((name) => changes[name] !== undefined
-    && [...typesAt(model, name), ...typesBeneath(model, name)]
-      .some((type) => referencesBeneath(type).length));
+  // A name may be the path of what an object or a list holds.
+  const names = Object.keys(changes).filter((name) => {
+    const path = name.replace(/\.\d+(?=\.|$)/g, '');
+    return changes[name] !== undefined
+      && [...typesAt(model, path), ...typesBeneath(model, path)]
+        .some((type) => referencesBeneath(type).length);
+  });
   const fields = Interface.Schemas.schemas[utils.getModelName(model)]?.fields ?? [];
   const ownFields = new Set(fields.filter(utils.isToOneReference)
     .map(({ field }) => Flattener.unflattenFieldName(field))
@@ -343,19 +396,17 @@ export async function keepHiddenKeys(
   if (!stored) return changes;
 
   const flattened = Flattener.getFlattenedFieldsName(fields).map(Flattener.unflattenFieldName);
-  const sentRecord = { ...stored, ..._.pick(changes, saved) };
-  const [shownRecord] = isReadAsStored
-    ? await redactCopies(model, [sentRecord], user, { timezone }) : [sentRecord];
   const context = {
     ...contextOf(model),
     isOwnField: (path) => ownFields.has(path),
     isSavedAlone: (path) => flattened.some((field) => `${field}.`.startsWith(`${path}.`)),
-    shownOf: addShown(sentRecord, shownRecord, new WeakMap()),
+    isReadAsStored,
   };
   return {
     ...changes,
-    ..._.mapValues(_.pick(changes, saved), (sent, name) => (
-      withHiddenKeys(stored[name], served[name], sent, name, context))),
+    ...Object.fromEntries(saved.map((name) => [name, withHiddenKeys(
+      valueAt(stored, name), valueAt(served, name), changes[name], name, context,
+    )])),
   };
 }
 
@@ -367,46 +418,6 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
 
   const kept = withHiddenKeys(element, valueAt(served, path), changes, path, contextOf(model));
   return _.pick(kept, Object.keys(changes));
-}
-
-/**
- * The update to run, where an object holding keys the user may not see and given another kind is
- * saved whole: what only its former kind declares would otherwise stay stored.
- */
-export async function replaceChangedKinds(model, recordId, update, user, timezone) {
-  if (!user) return update;
-
-  const holdsReferences = (place) => place && typesAt(model, place.replace(/\.\d+(?=\.|$)/g, ''))
-    .some((type) => referencesBeneath(type).length);
-  const places = _.uniq(Object.keys(update).map((name) => name.split('.').slice(0, -1).join('.')))
-    .filter(holdsReferences)
-    .map((place) => ({
-      place,
-      kindFields: kindsAt(model, place).map(({ kindField }) => kindField)
-        .filter((kindField) => update[`${place}.${kindField}`] !== undefined),
-    }))
-    .filter(({ kindFields }) => kindFields.length);
-  if (!places.length) return update;
-
-  const { stored, served } = await readRecord(model, recordId, user, timezone);
-  if (!stored) return update;
-
-  // An object comes before those it holds.
-  return _.sortBy(places, ({ place }) => place.length).reduce((changes, { place, kindFields }) => {
-    const [held, shown] = [stored, served].map((record) => valueAt(record, place));
-    const isWithin = (name) => name.startsWith(`${place}.`);
-    const isSameKind = () => kindFields.every((kindField) => (
-      _.isEqual(update[`${place}.${kindField}`] ?? null, held[kindField] ?? null)));
-    if (!Object.keys(changes).some(isWithin) || !_.isPlainObject(held)
-      || _.isEqual(held, shown) || isSameKind()) return changes;
-
-    const sent = Object.entries(changes).filter(([name]) => isWithin(name))
-      .reduce((whole, [name, value]) => set(name.slice(place.length + 1).split('.'), value, whole), shown);
-    return {
-      ..._.pickBy(changes, (_value, name) => !isWithin(name)),
-      [place]: withHiddenKeys(held, shown, sent, place, contextOf(model)),
-    };
-  }, update);
 }
 
 /**

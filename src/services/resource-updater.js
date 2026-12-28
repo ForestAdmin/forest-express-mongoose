@@ -6,7 +6,7 @@ const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const { isObjectId } = require('../utils/object-id');
 const { default: redactRelatedRecords } = require('./related-record-scopes');
-const { keepHiddenKeys, replaceChangedKinds, withoutHiddenKeys } = require('./hidden-keys-keeper');
+const { keepHiddenKeys, withoutHiddenKeys } = require('./hidden-keys-keeper');
 const { isRefusedSave } = require('./errors');
 
 class ResourceUpdater {
@@ -36,14 +36,10 @@ class ResourceUpdater {
       this._model, recordId, this._record, this._user, this._params.timezone,
       { isReadAsStored: !this._redactRelatedRecords },
     );
-    const flattened = Flattener.flattenRecordDataForUpdates(changes, null, flattenedFields);
-    const update = await replaceChangedKinds(
-      this._model, recordId, flattened, this._user, this._params.timezone,
-    );
 
     const query = this._model.findByIdAndUpdate(
       recordId,
-      { $set: update },
+      { $set: Flattener.flattenRecordDataForUpdates(changes, null, flattenedFields) },
       { new: true, runValidators: true },
     );
 
@@ -55,8 +51,7 @@ class ResourceUpdater {
     try {
       updatedRecord = await query.lean().exec();
     } catch (cause) {
-      const saved = update === flattened ? changes : update;
-      const error = await withoutHiddenKeys(cause, this._record, saved, {
+      const error = await withoutHiddenKeys(cause, this._record, changes, {
         model: this._model, recordId, user: this._user, timezone: this._params.timezone,
       });
       // Answered without an agent log, or already logged.
