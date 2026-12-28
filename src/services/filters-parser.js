@@ -172,7 +172,7 @@ function FiltersParser(model, timezone, options, user) {
     if (parsed.length && parsed.every(_.isError)) throw parsed[0];
     // One a type reads as nothing, as a date or a boolean does of an id, names no key of that type.
     const isRead = (key) => _.castArray(key).every((one, index) => (_.isNil(one)
-      ? _.isNil(_.castArray(value)[index]) : !Number.isNaN(one.valueOf())));
+      ? _.isNil(_.castArray(value)[index]) : !Number.isNaN(_.isDate(one) ? one.getTime() : one)));
     return _.uniqWith(parsed.filter((key) => !_.isError(key) && isRead(key)), _.isEqual);
   };
 

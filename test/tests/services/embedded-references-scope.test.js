@@ -832,11 +832,12 @@ describe('service > scope of the references held by nested objects and several k
     });
 
     it('compares an object with the kind that accepts one at a path several kinds share', async () => {
-      expect.assertions(3);
+      expect.assertions(4);
       await setAlice({ events: [{ kind: 'Loose', any: { a: 2 } }] });
 
       expect(await count('events:any', 'equal', { a: 2 })).toBe(1);
       expect(await count('events:any', 'equal', { a: 1 })).toBe(0);
+      expect(await count('events:any', 'equal', { valueOf: 1 })).toBe(0);
       expect(await count('events:mix', 'equal', { a: 2 })).toBe(0);
     });
 
