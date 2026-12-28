@@ -15,6 +15,9 @@ import { isDatabaseError, isDuplicateKey, isRefusedSave } from './errors';
  * may not see came back empty or missing: they are put back before the save.
  */
 
+// The path of a field, whichever element of a list it is named in.
+const withoutPlaces = (path) => path.replace(/\.(\d+|\$[^.]*)(?=\.|$)/g, '');
+
 const hasId = (element) => !_.isNil(element?._id);
 const asJson = (value) => (value === undefined ? null : JSON.parse(JSON.stringify(value)));
 
@@ -32,19 +35,28 @@ function hiddenPlaces(stored, served) {
   });
 }
 
-const valuesIn = (value) => (_.isObject(value)
-  ? Object.values(value).flatMap(valuesIn) : [JSON.stringify(value)]);
+// Each with its field, as a key may read like another value.
+function valuesIn(value, path = '') {
+  if (Array.isArray(value)) return value.flatMap((element) => valuesIn(element, path));
+  return _.isObject(value)
+    ? Object.keys(value).flatMap((name) => valuesIn(value[name], `${path}.${name}`))
+    : [`${path}: ${JSON.stringify(value)}`];
+}
 
 // The values of what is stored that the user may not see.
-function hiddenValues(stored, served) {
+function hiddenValues(stored, served, path = '') {
   if (_.isEqual(stored, served)) return [];
   if (Array.isArray(stored) && Array.isArray(served) && stored.length !== served.length) {
-    return valuesIn(asJson(_.at(stored, hiddenPlaces(stored, served))));
+    return valuesIn(asJson(_.at(stored, hiddenPlaces(stored, served))), path);
   }
-  if (served && (Array.isArray(stored) || _.isPlainObject(stored))) {
-    return Object.keys(stored).flatMap((name) => hiddenValues(stored[name], served[name]));
+  if (served && Array.isArray(stored)) {
+    return stored.flatMap((element, index) => hiddenValues(element, served[index], path));
   }
-  return valuesIn(asJson(stored));
+  if (served && _.isPlainObject(stored)) {
+    return Object.keys(stored)
+      .flatMap((name) => hiddenValues(stored[name], served[name], `${path}.${name}`));
+  }
+  return valuesIn(asJson(stored), path);
 }
 
 function hasHiddenValues(stored, sent, hidden) {
@@ -53,18 +65,23 @@ function hasHiddenValues(stored, sent, hidden) {
   return hidden.every((value) => countsSent[value] >= countsStored[value]);
 }
 
+const typeOf = (fields, name) => fields?.find(({ field }) => field === name)?.type;
+const fieldsOf = (type) => (Array.isArray(type) ? type[0] : type)?.fields;
+
 // Whether a value is sent back as it was served. Not every sender gives the ids back, nor tells an
-// empty field, list or object from a missing one.
-function isAsServed(served, sent) {
+// empty field, list or object from a missing one. The interface sends the `fields` of the Forest
+// schema alone.
+function isAsServed(served, sent, fields) {
   if (Array.isArray(served ?? sent)) {
     const [one, other] = [served ?? [], sent ?? []];
     return Array.isArray(other) && one.length === other.length
-      && one.every((held, index) => isAsServed(held, other[index]));
+      && one.every((held, index) => isAsServed(held, other[index], fields));
   }
   if (_.isPlainObject(served ?? sent)) {
     const [one, other] = [served ?? {}, sent ?? {}];
     return _.isPlainObject(other) && _.union(Object.keys(one), Object.keys(other)).every((name) => (
-      (name === '_id' && !('_id' in other)) || isAsServed(one[name], other[name])));
+      (!(name in other) && (name === '_id' || (fields && !typeOf(fields, name))))
+        || isAsServed(one[name], other[name], fieldsOf(typeOf(fields, name)))));
   }
   return _.isEqual(served ?? null, sent ?? null);
 }
@@ -76,7 +93,7 @@ function isAsServed(served, sent) {
  * of them back. The save is refused otherwise: telling the interface that they all came back would
  * confirm a guess.
  */
-function pairElements(name, stored, served, sent, { isReadAsStored }) {
+function pairElements(name, stored, served, sent, { isReadAsStored, fieldsAt }) {
   // Written as JSON sends them back, an id being an object or a date at times.
   const idOf = (element) => (hasId(element) ? JSON.stringify(element._id) : '');
   const servedById = _.groupBy([...served.keys()], (index) => idOf(served[index]));
@@ -96,7 +113,7 @@ function pairElements(name, stored, served, sent, { isReadAsStored }) {
 
   const places = [...sent.keys()].filter((at) => !pairs.has(at));
   const sentLeft = _.at(sent, places);
-  if (isAsServed(asJson(_.at(served, unknown)), asJson(sentLeft))) {
+  if (isAsServed(asJson(_.at(served, unknown)), asJson(sentLeft), fieldsAt(name))) {
     places.forEach((at, rank) => pairs.set(at, unknown[rank]));
   } else if (!isReadAsStored || !hasHiddenValues(_.at(stored, unknown), sentLeft, hidden)) {
     throw unclearRows(name);
@@ -119,21 +136,22 @@ function withHiddenListKeys(stored, served, sent) {
  * by itself
  * @param {(path: string) => boolean} context.isSavedAlone whether a path left out is left as stored
  * @param {(path: string) => object[]} context.kindsAt how an object tells its kind
+ * @param {(path: string) => object[]?} context.fieldsAt what the Forest schema declares there
  * @param {boolean} context.isReadAsStored whether the sender reads the keys the user may not see
  */
-function withHiddenKeys(stored, served, sent, path, context) {
+function withHiddenKeys(stored, served, given, path, context) {
+  // Mongoose saves a single value as a list of it.
+  const sent = Array.isArray(stored) && !_.isNil(given) ? _.castArray(given) : given;
   if (_.isEqual(stored, served) || context.isOwnField(path)) return sent;
   if (sent === undefined && context.isSavedAlone(path)) return undefined;
   if (_.isNil(served)) return _.isNil(sent) ? stored : sent;
   if (Array.isArray(stored)) {
     // Only a list of keys is served shorter than stored.
     if (stored.length !== served.length) {
-      return _.isNil(sent) || Array.isArray(sent)
-        ? withHiddenListKeys(stored, served, sent ?? []) : sent;
+      return withHiddenListKeys(stored, served, sent ?? []);
     }
     if (sent === undefined) return stored;
-    if (!Array.isArray(sent ?? [])) return sent;
-    const name = path.replace(/\.\d+(?=\.|$)/g, '');
+    const name = withoutPlaces(path);
     const pairs = pairElements(name, stored, served, sent ?? [], context);
     return sent && sent.map((element, at) => {
       const index = pairs.get(at);
@@ -141,19 +159,43 @@ function withHiddenKeys(stored, served, sent, path, context) {
         : withHiddenKeys(stored[index], served[index], element, `${path}.${index}`, context);
     });
   }
-  if (!_.isPlainObject(stored) || !_.isPlainObject(sent ?? {}) || sent === null) return sent;
+  if (!_.isPlainObject(stored) || !_.isPlainObject(sent ?? {})) return sent;
   // An object given another kind has other fields, though some may have the same name.
-  const otherKind = sent && context.kindsAt(path).find(({ kindField }) => (
+  const kinds = context.kindsAt(path);
+  const otherKind = sent && kinds.find(({ kindField }) => (
     sent[kindField] !== undefined
       && !_.isEqual(sent[kindField] ?? null, stored[kindField] ?? null)));
   const kept = otherKind ? _.pick(stored, otherKind.sharedPaths(stored, sent)) : stored;
   return {
+    // Mongoose leaves a key out of an object whose kind it does not know.
+    ..._.pick(stored, kinds.map(({ kindField }) => kindField)),
     ...sent,
     ..._.omitBy(_.mapValues(kept, (value, name) => (
       withHiddenKeys(value, served[name], sent?.[name], `${path}.${name}`, context)
     )), _.isUndefined),
   };
 }
+
+// Whether a name goes through a place of a list that is not the one the user sees, or through all.
+const isPlaceUnclear = (stored, served, name, { isReadAsStored }) => {
+  const parts = name.split('.');
+  return parts.some((part, index) => {
+    const [held, shown] = [stored, served].map((one) => valueAt(one, parts.slice(0, index).join('.')));
+    if (!index || !Array.isArray(held)) return false;
+    if (part.startsWith('$')) return !_.isEqual(held, shown);
+    return !isReadAsStored && /^\d+$/.test(part) && held.length !== shown?.length;
+  });
+};
+
+// Likewise for changes saved each by the path that names it.
+const withNamedKeys = (stored, served, changes, names, context, prefix = '') => Object.fromEntries(
+  names.map((name) => {
+    if (isPlaceUnclear(stored, served, name, context)) throw unclearRows(withoutPlaces(name));
+    return [name, withHiddenKeys(
+      valueAt(stored, name), valueAt(served, name), changes[name], `${prefix}${name}`, context,
+    )];
+  }),
+);
 
 // A record as stored and as served. Read as the scope of a save is, without the hooks of `find`,
 // which may leave out a record the save still changes.
@@ -165,10 +207,21 @@ async function readRecord(model, recordId, user, timezone) {
   return { stored, served };
 }
 
+// The fields that the Forest schema declares for the objects at a path.
+function declaredFieldsAt(model, path) {
+  const read = (fields, rest) => fields?.map(({ field, type }) => {
+    const name = Flattener.unflattenFieldName(field);
+    if (name === rest) return fieldsOf(type);
+    return rest.startsWith(`${name}.`) ? read(fieldsOf(type), rest.slice(name.length + 1)) : null;
+  }).find(Boolean);
+  return read(Interface.Schemas.schemas[utils.getModelName(model)]?.fields, path);
+}
+
 const contextOf = (model) => ({
   isOwnField: () => false,
   isSavedAlone: () => false,
   kindsAt: (path) => kindsAt(model, path),
+  fieldsAt: (path) => declaredFieldsAt(model, path),
   isReadAsStored: false,
 });
 
@@ -181,7 +234,7 @@ export async function keepHiddenKeys(
 ) {
   // A name may be the path of what an object or a list holds.
   const names = Object.keys(changes).filter((name) => {
-    const path = name.replace(/\.\d+(?=\.|$)/g, '');
+    const path = withoutPlaces(name);
     return changes[name] !== undefined
       && [...typesAt(model, path), ...typesBeneath(model, path)]
         .some((type) => referencesBeneath(type).length);
@@ -204,12 +257,7 @@ export async function keepHiddenKeys(
     isSavedAlone: (path) => flattened.some((field) => `${field}.`.startsWith(`${path}.`)),
     isReadAsStored,
   };
-  return {
-    ...changes,
-    ...Object.fromEntries(saved.map((name) => [name, withHiddenKeys(
-      valueAt(stored, name), valueAt(served, name), changes[name], name, context,
-    )])),
-  };
+  return { ...changes, ...withNamedKeys(stored, served, changes, saved, context) };
 }
 
 /** Likewise for the changes to save on one element of a list, each attribute being saved alone. */
@@ -218,8 +266,14 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
   const element = stored && valueAt(stored, path);
   if (!_.isPlainObject(element)) return changes;
 
-  const kept = withHiddenKeys(element, valueAt(served, path), changes, path, contextOf(model));
-  return _.pick(kept, Object.keys(changes));
+  const servedElement = valueAt(served, path);
+  const context = contextOf(model);
+  const [paths, names] = _.partition(Object.keys(changes), (name) => name.includes('.'));
+  const kept = withHiddenKeys(element, servedElement, _.pick(changes, names), path, context);
+  return {
+    ..._.pick(kept, names),
+    ...withNamedKeys(element, servedElement, changes, paths, context, `${path}.`),
+  };
 }
 
 /**
@@ -252,8 +306,15 @@ export async function withoutHiddenKeys(error, sent, saved, {
     ? _.isEqual(_.at(record.stored, paths), _.at(record.served, paths))
     : _.isEqual(record.stored, record.served));
   // Sent in a list, a key may be the one hidden there: the answer does not tell.
-  const mayTell = (path) => Array.isArray(_.get(sent, path))
-    && !isShown([elementPath ? `${elementPath}.${path}` : path]);
+  const isHiding = (path) => !isShown([elementPath ? `${elementPath}.${path}` : path]);
+  const hiding = Object.keys(sent).filter(isHiding);
+  const hasField = (value, name) => _.isObject(value)
+    && ((!Array.isArray(value) && name in value)
+      || Object.values(value).some((held) => hasField(held, name)));
+  // Within a subdocument or a map, the path refused is not the one from the record.
+  const isWithin = (path) => hiding.length > 0 && !isDuplicateKey(error) && (!_.has(sent, path)
+    || hiding.some((name) => hasField(sent[name], path.split('.')[0])));
+  const mayTell = (path) => (Array.isArray(_.get(sent, path)) && isHiding(path)) || isWithin(path);
   if (_.isEqual(sent, saved)) {
     if (isDuplicateKey(error)) {
       const others = refusedPaths.filter((path) => elementPath || !_.has(sent, path));

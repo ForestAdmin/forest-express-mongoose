@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import Interface from 'forest-express';
+import moment from 'moment-timezone';
 import mongooseConnect from '../../utils/mongoose-connect';
 import getSchema from '../../../src/adapters/mongoose';
 import Flattener from '../../../src/services/flattener';
@@ -39,6 +40,7 @@ describe('service > scope of the references held by nested objects and several k
     const clientSchema = new Schema({
       name: String,
       country: String,
+      seen: Date,
       age: { type: Number, min: 18 },
       friends: [ref],
       numbers: [{ type: Number, ref: 'ErNumber' }],
@@ -57,7 +59,9 @@ describe('service > scope of the references held by nested objects and several k
         extra: { owner: ref, code },
         members: [new Schema({ owner: ref }, withoutId)],
       }],
-      sub: new Schema({ extra: { owner: ref, code } }, withoutId),
+      sub: new Schema({
+        extra: { owner: ref, code }, pals: { type: [ref], default: undefined }, qty: Number,
+      }, withoutId),
       events: [event],
       lost: [{ type: Schema.Types.ObjectId, ref: 'ErMissing' }],
       spots: { type: Map, of: event },
@@ -72,6 +76,7 @@ describe('service > scope of the references held by nested objects and several k
         extra: { note: String },
         settings: Object,
         qty: Number,
+        num: { type: Number, ref: 'ErNumber' },
         on: Boolean,
         at: Date,
         days: [Date],
@@ -251,9 +256,9 @@ describe('service > scope of the references held by nested objects and several k
 
     it.each([
       ['with an id sent back without any', [partP, partQ], [{ owner: null }, { owner: DAVE }]],
-      ['with an id replaced by a new one', [partP], [{ owner: null, note: 'n' }]],
+      ['replaced by one without an id', [partP], [{ owner: null, note: 'n' }]],
       ['without an id beside one that has', [{ owner: BOB }, partQ], [{ owner: DAVE }, { _id: 'q', owner: null }]],
-      ['whose id is hidden', [{ _id: 'p', owner: BOB }, { _id: 'p', owner: EVE }], [{ _id: 'p', owner: null }]],
+      ['sharing its id with another', [{ _id: 'p', owner: BOB }, { _id: 'p', owner: EVE }], [{ _id: 'p', owner: null }]],
     ])('refuses to lose the hidden key of an element %s', async (_name, parts, sent) => {
       expect.assertions(2);
       await setAlice({ parts });
@@ -333,6 +338,124 @@ describe('service > scope of the references held by nested objects and several k
 
       expect(await refusal({ steps: sent })).toContain(REFUSED);
       expect(await storedAt('steps')).toStrictEqual(steps);
+    });
+
+    it('keeps the keys of an unchanged list sent without its undeclared fields', async () => {
+      expect.assertions(3);
+      await setAlice({ steps: [{ label: 'a', owner: BOB }, { label: 'a', owner: EVE }] });
+      await Client.collection.updateOne({ name: 'Alice' }, { $set: { 'steps.0.old': 'x' } });
+
+      expect(await refusal({ steps: [{ label: 'a', owner: null }, { owner: null }] }))
+        .toContain(REFUSED);
+      expect(await refusal({ steps: [{ label: 'a', old: 'y' }, { label: 'a' }] }))
+        .toContain(REFUSED);
+
+      await save({ steps: [{ label: 'a', owner: null }, { label: 'a', owner: null }] });
+
+      expect((await storedAt('steps')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE]);
+    });
+
+    it('keeps the hidden keys of an object sent back as null', async () => {
+      expect.assertions(2);
+      await setAlice({ seats: [{ role: 'a', by: { owner: BOB } }], sub: { extra: { owner: EVE } } });
+
+      await save({ seats: [{ role: 'a', by: null }], sub: null });
+
+      expect((await storedAt('seats'))[0].by.owner).toBe(BOB);
+      expect((await storedAt('sub')).extra.owner).toBe(EVE);
+    });
+
+    it.each([
+      ['a subdocument', (key) => ({ sub: { pals: [key], qty: 'zz' } })],
+      ['a list of a subdocument', (key) => ({ sub: { pals: [key, 'zz'] } })],
+      ['a list of a subdocument sent by its path', (key) => ({ 'sub.pals': [key, 'zz'] })],
+      ['a subdocument beside a field of the same name', (key) => ({ friends: [CAROL], sub: { pals: [key], qty: 'zz' }, name: 'x' })],
+      ['a map of lists', (key) => ({ teams: { red: [key, 'zz'] } })],
+    ])('refuses a value alike whichever key is sent in %s', async (_name, sent) => {
+      expect.assertions(2);
+      await setAlice({ sub: { pals: [BOB] }, teams: { red: [BOB] } });
+
+      const answer = await refusal(sent(BOB));
+
+      expect(answer).toMatch(/The value of ".*" is not valid\.$/);
+      expect(await refusal(sent(EVE))).toBe(answer);
+    });
+
+    it.each([
+      ['a place', { 'friends.0': DAVE }], ['a place, emptied', { 'friends.0': null }],
+      ['every place', { 'friends.$[]': DAVE }], ['every row', { 'steps.$[]': { label: 'x' } }],
+      ['a single value for rows', { steps: { label: 'x' } }],
+    ])('refuses to save over the hidden keys of a list by %s', async (_name, sent) => {
+      expect.assertions(3);
+      await setAlice({ friends: [BOB, CAROL], steps: [{ owner: BOB }, { owner: EVE }] });
+
+      expect(await refusal(sent)).toContain(REFUSED);
+      expect(await storedAt('friends')).toStrictEqual([BOB, CAROL]);
+      expect((await storedAt('steps')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE]);
+    });
+
+    it('keeps the hidden keys of a list saved as a single value', async () => {
+      expect.assertions(2);
+      await setAlice({ friends: [BOB, CAROL], teams: { red: [BOB, CAROL] } });
+
+      await save({ friends: DAVE, teams: { red: DAVE } });
+
+      expect(await storedAt('friends')).toStrictEqual([BOB, DAVE]);
+      expect(await storedAt('teams')).toStrictEqual({ red: [BOB, DAVE] });
+    });
+
+    it('keeps the hidden key named by its path in a row', async () => {
+      expect.assertions(1);
+      await setAlice({ lines: [{ extra: { owner: BOB, code: 'x' } }] });
+
+      await saveRow('lines', '0', { 'extra.owner': null, 'extra.code': 'y' });
+
+      expect((await storedAt('lines'))[0].extra).toStrictEqual({ owner: BOB, code: 'y' });
+    });
+
+    it('keeps the hidden key and the kind of an object of a map not sent back', async () => {
+      expect.assertions(1);
+      await setAlice({ spots: { desk: { kind: 'Owned', label: 'a', target: BOB }, door: { kind: 'Owned', label: 'b', target: CAROL } } });
+
+      await save({ spots: {} });
+
+      expect(await storedAt('spots')).toStrictEqual({ desk: { kind: 'Owned', target: BOB } });
+    });
+
+    it('reads a scope at save time in the timezone of the user', async () => {
+      expect.assertions(2);
+      const params = { timezone: 'Pacific/Kiritimati', recordId: ALICE };
+      const now = moment.tz(moment().format('YYYY-MM-DD'), params.timezone).hour(12);
+      scopes.ErClient = { field: 'seen', operator: 'today', value: null };
+      await Client.updateOne({ _id: BOB }, { seen: now.clone().startOf('day').add(1, 'minute') });
+      await Client.updateOne({ _id: EVE }, { seen: now.clone().endOf('day').subtract(1, 'minute') });
+      const lines = [{ _id: ALICE, owner: BOB }, { _id: CAROL, owner: EVE }];
+      const cleared = lines.map((line) => ({ ...line, owner: null }));
+      const owners = async () => (await storedAt('lines')).map(({ owner }) => owner);
+
+      await setAlice({ lines, seen: now });
+      await new ResourceUpdater(Client, params, { lines: cleared }, user).perform();
+
+      expect(await owners()).toStrictEqual([null, null]);
+
+      await setAlice({ lines, seen: now });
+      await new EmbeddedDocumentUpdater(Client, { ...params, recordIndex: '0' }, 'lines', { owner: null }, user).perform();
+      await new EmbeddedDocumentUpdater(Client, { ...params, recordIndex: '1' }, 'lines', { owner: null }, user).perform();
+
+      expect(await owners()).toStrictEqual([null, null]);
+    });
+
+    it('explains the refusal of a unique index along a list without its hidden key', async () => {
+      expect.assertions(2);
+      await setAlice({ lines: [{ owner: BOB }] });
+      await Client.updateOne({ _id: CAROL }, { lines: [{ owner: BOB }] });
+      await Client.collection.createIndex({ 'lines.owner': 1, name: 1 }, { name: 'er_unique', unique: true });
+
+      const answer = await refusal({ name: 'Carol' });
+      await Client.collection.dropIndex('er_unique');
+
+      expect(answer).toContain('is not valid');
+      expect(answer).not.toContain(BOB);
     });
 
     it('refuses such a list alike whichever key is sent', async () => {
@@ -683,6 +806,16 @@ describe('service > scope of the references held by nested objects and several k
       expect(await storedAt('steps')).toStrictEqual(expected);
     });
 
+    it('tells a hidden key from another field of the same value', async () => {
+      expect.assertions(2);
+      await setAlice({ seats: [{ num: 1, qty: 1 }] });
+
+      await saveAsCustom({ seats: [{ num: 1, qty: 3 }] });
+
+      expect((await storedAt('seats'))[0]).toMatchObject({ num: 1, qty: 3 });
+      await expect(saveAsCustom({ seats: [{ num: null, qty: 1 }] })).rejects.toThrow('hold data you cannot see');
+    });
+
     it('puts no key of one row in the list of another moved in its place', async () => {
       expect.assertions(1);
       await setAlice({ groups: [{ pals: [BOB] }, { pals: [CAROL] }] });
@@ -895,6 +1028,24 @@ describe('service > scope of the references held by nested objects and several k
       await setAlice({ events: [{ kind: 'Tagged', target: 'x' }, { kind: 'Owned', target: null }] });
 
       expect(await count('events:target', 'equal', 'x')).toBe(1);
+    });
+
+    it.each(['equal', 'starts_with'])('matches no row by a hidden key that a map holds as a text, on %s', async (operator) => {
+      expect.assertions(2);
+      await Client.collection.updateOne({ name: 'Alice' }, {
+        $set: { spots: { desk: { kind: 'Owned', target: BOB } } },
+      });
+
+      expect(await count('spots:desk.target', operator, BOB)).toBe(0);
+      expect(await count('spots:desk.target', operator, EVE)).toBe(0);
+    });
+
+    it.each(['blank', 'equal'])('finds the rows without a list of keys, on %s', async (operator) => {
+      expect.assertions(1);
+      await Client.updateMany({ name: { $in: ['Alice', 'Dave'] } }, { $unset: { friends: 1 } });
+      await Client.updateOne({ _id: CAROL }, { friends: [DAVE] });
+
+      expect(await count('friends', operator, null)).toBe(2);
     });
 
     it('reads a text key at a path that may hold a number, with and without scopes', async () => {

@@ -537,7 +537,9 @@ function FiltersParser(model, timezone, options, user) {
       // Another type, such as Mixed, may hold any key.
       const isOfAnyType = _.difference(keyTypes, ['ObjectId', 'String', 'Number']).length > 0;
       const held = keys.filter((key) => (
-        isOfAnyType || !typeOfKey(key) || keyTypes.includes(typeOfKey(key))));
+        isOfAnyType || !typeOfKey(key) || keyTypes.includes(typeOfKey(key))
+        // A map holds as a text the key of an object whose kind it does not read.
+        || (keyTypes.includes('ObjectId') && /^[\da-f]{24}$/i.test(key))));
       if (!scopes[index]) return { visible: held, hidden: [] };
       // Looked up as the related records store it, then returned as it is held.
       const relatedModel = utils.getReferenceModel(options, reference);
