@@ -63,7 +63,12 @@ describe('service > scope of the references held by nested objects and several k
       teams: { type: Map, of: [ref] },
       notes: [note],
       seats: [new Schema({
-        role: String, tags: [String], extra: { note: String }, client: { _id: ref, name: String },
+        role: String,
+        tags: [String],
+        extra: { note: String },
+        settings: Object,
+        by: { owner: ref },
+        client: { _id: ref, name: String },
       }, withoutId)],
       members: [new Schema({ _id: ref, role: String })],
     });
@@ -199,6 +204,7 @@ describe('service > scope of the references held by nested objects and several k
             ...row,
             ...(row._id && { _id: oid(row._id) }),
             ...(row.client && { client: { _id: oid(row.client) } }),
+            ...(row.by && { by: { owner: oid(row.by) } }),
           })),
         },
       });
@@ -208,10 +214,12 @@ describe('service > scope of the references held by nested objects and several k
       const error = await save({ [name]: change(served[name]) })
         .then(() => null, (refused) => refused);
       return error ? error.message.split(',')[0]
-        : (await storedAt(name)).map(({ role, client, _id }) => [role, client?._id ?? _id ?? null]);
+        : (await storedAt(name)).map(({
+          role, client, by, _id,
+        }) => [role, client?._id ?? by?.owner ?? _id ?? null]);
     };
     const withTags = (rows) => rows.map((row) => ({ tags: [], ...row }));
-    const known = (rows) => rows.map(({ legacy, ...row }) => row);
+    const known = (rows) => rows.map(({ legacy, by, ...row }) => row);
 
     it.each([
       ['a visible one alike but for its key removed',
@@ -238,6 +246,18 @@ describe('service > scope of the references held by nested objects and several k
       ['another removed beside two alike but for such a field',
         [{ role: 'a', legacy: 1, client: BOB }, { role: 'a', client: EVE }, { role: 'b' }],
         (rows) => known(rows.slice(0, 2)), [['a', BOB], ['a', EVE]]],
+      ['one alike removed, the field holding the key not sent back',
+        [{ role: 'a', by: BOB }, { role: 'a', by: EVE }],
+        ([, second]) => known([second]), 'The row was not removed from "seats"'],
+      ['one alike removed, the other holding no key',
+        [{ role: 'a', by: BOB }, { role: 'a' }],
+        ([, second]) => [second], 'The row was not removed from "seats"'],
+      ['one unlike removed, the field holding the key not sent back',
+        [{ role: 'a', by: BOB }, { role: 'b', by: EVE }],
+        ([, second]) => known([second]), [['b', EVE]]],
+      ['one unlike by a value of any kind removed',
+        [{ role: 'a', settings: { x: 1 }, client: BOB }, { role: 'a', client: EVE }],
+        ([, second]) => [second], [['a', EVE]]],
       ['one edited, such a field having the name of a known one',
         [
           {

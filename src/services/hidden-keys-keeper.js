@@ -62,7 +62,7 @@ function locate(from, to) {
 function pairByContent(name, stored, served, sent, isDeclared) {
   const sentPaths = pathsIn(sent, name);
   // The interface leaves out the fields the schema does not declare.
-  const isKnown = (path) => isDeclared(path) || sentPaths.has(path);
+  const isKnown = _.memoize((path) => isDeclared(path) || sentPaths.has(path));
   const textOf = (element) => String(JSON.stringify(comparable(element, name, isKnown)));
   // Not every sender gives the id of an element back.
   const withoutId = (element) => (_.isPlainObject(element) ? _.omit(element, '_id') : element);
@@ -83,9 +83,10 @@ function pairByContent(name, stored, served, sent, isDeclared) {
   const latest = locate([...from].reverse(), [...to].reverse()).reverse()
     .map((index) => from.length - 1 - index);
   const isInOrder = !earliest.includes(-1);
-  // What an element holds, its id included when it is itself a hidden key.
+  // All an element holds, a hidden key being at times in a field the interface does not know. Its
+  // id counts when it is itself a hidden key.
   const storedText = (index) => JSON.stringify([
-    textOf(withoutId(stored[index])),
+    comparable(withoutId(stored[index]), name, () => true),
     _.isEqual(stored[index]?._id, served[index]?._id) ? null : stored[index]._id,
   ]);
 
@@ -196,16 +197,23 @@ function withHiddenKeys(stored, served, sent, path, context) {
   };
 }
 
-// Whether the schema given to the interface declares a path, places in lists left out.
+/*
+ * Whether the interface knows a path, places in lists left out: one its schema declares, or beneath
+ * a field declared without its own fields, as a map is.
+ */
 function declaredIn(model) {
-  const paths = new Set();
+  const paths = new Map();
   const add = (fields, prefix) => fields?.forEach(({ field, type }) => {
+    // The interface leaves out a nested field that a list declares alone.
+    if (prefix && field.includes('.')) return;
     const path = `${prefix}${Flattener.unflattenFieldName(field)}`;
-    paths.add(path);
-    add((Array.isArray(type) ? type[0] : type)?.fields, `${path}.`);
+    const nested = (Array.isArray(type) ? type[0] : type)?.fields;
+    paths.set(path, { isWhole: !nested });
+    add(nested, `${path}.`);
   });
   add(Interface.Schemas.schemas[utils.getModelName(model)]?.fields, '');
-  return (path) => paths.has(path);
+  return (path) => paths.has(path) || path.split('.')
+    .some((_name, index, names) => paths.get(names.slice(0, index).join('.'))?.isWhole);
 }
 
 // A record as stored and as served. Read as the scope of a save is, without the hooks of `find`,
