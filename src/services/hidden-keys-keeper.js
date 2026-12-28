@@ -39,8 +39,23 @@ function addFieldsIn(value, known) {
 }
 
 /*
+ * The interface sends a value as the type its field declares, a large number as a text, and
+ * nothing for what it cannot read as a number or a date.
+ */
+function asInterfaceSends(value, type) {
+  if (type === 'Number' && typeof value === 'string') {
+    const number = value.includes('.') ? Number.parseFloat(value) : Number.parseInt(value, 10);
+    if (!value.includes('.') && !Number.isSafeInteger(number)) return value;
+    return Number.isNaN(number) ? undefined : String(number);
+  }
+  if (type === 'Boolean') return String(/^(true|t|1)$/i.test(String(value)));
+  if (type === 'Date') return new Date(value).toJSON() ?? undefined;
+  return String(value);
+}
+
+/*
  * What tells a value from another, by its known fields. The interface may leave out an empty field
- * or send an empty list for a missing one, and sends a number declared a text as text.
+ * or send an empty list for a missing one.
  */
 function comparable(value, known) {
   if (_.isNil(value)) return undefined;
@@ -48,7 +63,9 @@ function comparable(value, known) {
   if (Array.isArray(value)) {
     return value.length ? value.map((held) => comparable(held, known)) : undefined;
   }
-  if (!_.isPlainObject(value)) return String(value);
+  if (!_.isPlainObject(value)) {
+    return asInterfaceSends(value, known.find(({ type }) => type)?.type);
+  }
   const held = Object.keys(value).sort().map((name) => {
     const children = known.map((one) => childOf(one, name)).filter(Boolean);
     return [name, children.length ? comparable(value[name], children) : undefined];
@@ -225,7 +242,8 @@ function declaredIn(model) {
       const nested = (Array.isArray(type) ? type[0] : type)?.fields;
       const names = Flattener.unflattenFieldName(field).split('.');
       names.slice(0, -1).reduce(addField, known).fields
-        .set(names[names.length - 1], nested ? read(nested, true) : WHOLE);
+        .set(names[names.length - 1], nested ? read(nested, true)
+          : { ...WHOLE, type: Array.isArray(type) ? type[0] : type });
     });
     return known;
   };
