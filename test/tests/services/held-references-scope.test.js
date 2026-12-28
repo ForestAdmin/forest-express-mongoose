@@ -668,14 +668,9 @@ describe('service > scope of the references a record holds in lists and embedded
     it.each([
       ['edited in place', ([first, second]) => [{ ...first, label: 'edited' }, second],
         [['edited', BOB], ['b', CAROL]]],
-      ['edited beside an added one', ([first, second]) => [
-        { ...first, label: 'edited' }, second, { label: 'new' },
-      ], [['edited', BOB], ['b', CAROL], ['new', undefined]]],
-      ['removed beside an added one', ([, second]) => [second, { label: 'new', owner: null }],
-        [['b', CAROL], ['new', null]]],
-      ['removed before one unlike it is added', ([, second]) => [
-        second, { label: 'new', quantity: 9, owner: null },
-      ], [['b', CAROL], ['new', null]]],
+      ['a hidden one removed', ([, second]) => [second], [['b', CAROL]]],
+      ['a visible one removed beside an added one', ([first]) => [{ label: 'new' }, first],
+        [['new', undefined], ['a', BOB]]],
       ['edited in every field', ([first, second]) => [
         { ...first, label: 'edited', quantity: 9 }, second,
       ], [['edited', BOB], ['b', CAROL]]],
@@ -693,14 +688,30 @@ describe('service > scope of the references a record holds in lists and embedded
         .toStrictEqual(expected);
     });
 
-    it('follows every edited element of a long list without ids', async () => {
+    it.each([
+      ['edited beside an added one', ([first, second]) => [
+        { ...first, label: 'edited' }, second, { label: 'new' },
+      ]],
+      ['removed beside an added one', ([, second]) => [second, { label: 'new', owner: null }]],
+    ])('refuses a save that does not tell which element is which: %s', async (_change, change) => {
+      expect.assertions(2);
+      const steps = [{ label: 'a', quantity: 1, owner: BOB }, { label: 'b', quantity: 2, owner: CAROL }];
+      await Client.updateOne({ _id: ALICE }, { steps });
+
+      await expect(save({ steps: change(json(await getAlice()).steps) }))
+        .rejects.toMatchObject({ status: 400 });
+
+      expect((await stored()).steps).toStrictEqual(steps);
+    });
+
+    it('answers in time when every element of a long list without ids is edited', async () => {
       expect.assertions(1);
       const steps = Array.from({ length: 2000 }, (_value, index) => ({ label: `l${index}`, owner: BOB }));
       await Client.updateOne({ _id: ALICE }, { steps });
 
-      await save({ steps: steps.map((_step, index) => ({ label: `e${index}`, owner: null })) });
-
-      expect((await stored()).steps.every(({ owner }) => owner === BOB)).toBe(true);
+      await expect(save({
+        steps: steps.map((_step, index) => ({ label: `e${index}`, owner: null })),
+      })).rejects.toMatchObject({ status: 400 });
     }, 5000);
 
     it('follows elements sent back without their id', async () => {

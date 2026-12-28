@@ -170,6 +170,22 @@ describe('service > scope of the references held by nested objects and several k
   ).value);
 
   describe('when saving', () => {
+    const TOO_MANY = 'Your changes to "steps" were not saved, because there are too many at once. '
+      + 'Make one change at a time: edit, add or remove a row, save, then make the next change. '
+      + 'If you made only one, someone else changed the list: reload the page and try again.';
+    const ALIKE = 'The row was not removed from "steps", because another row looks the same to you and '
+      + 'they may differ in data you cannot see. Edit the row you want to remove so that it is '
+      + 'different, save, then remove it. Or ask someone with more access to remove it.';
+    // The label and the owner of the steps once saved, or why the save is refused.
+    const savedSteps = async (steps) => {
+      const before = await storedAt('steps');
+      const error = await save({ steps }).then(() => null, (refused) => refused);
+      const after = await storedAt('steps');
+      if (!error) return after.map(({ label, owner }) => [label, owner]);
+      return error.status === 400 && JSON.stringify(after) === JSON.stringify(before)
+        ? error.message : error;
+    };
+
     it('leaves a flattened list that is not sent as stored', async () => {
       expect.assertions(1);
       const { _id } = await Flat.create({ details: { pals: [BOB, CAROL], note: 'n' } });
@@ -185,59 +201,56 @@ describe('service > scope of the references held by nested objects and several k
     it.each([
       ['a visible one removed before an edited one',
         [{ label: 'a', owner: CAROL }, { label: 'b', owner: BOB }],
-        [{ label: 'edited', owner: null }], [['edited', BOB]]],
+        [{ label: 'edited', owner: null }], TOO_MANY],
       ['one added before an edited one',
         [{ label: 'b', owner: BOB }],
-        [{ label: 'new' }, { label: 'edited', owner: null }], [['new', undefined], ['edited', BOB]]],
+        [{ label: 'new' }, { label: 'edited', owner: null }], TOO_MANY],
       ['one removed before another with the same text',
-        [{ label: 'a', owner: BOB }, { label: 'a' }], [{ label: 'a' }], [['a', undefined]]],
+        [{ label: 'a', owner: BOB }, { label: 'a' }], [{ label: 'a' }], ALIKE],
       ['one removed before an edited one that nothing tells from it',
         [{ label: 'a', owner: EVE }, { label: 'b', owner: BOB }],
-        [{ label: 'edited', owner: null }], [['edited', null]]],
+        [{ label: 'edited', owner: null }], TOO_MANY],
     ])('follows elements holding a single text: %s', async (_name, steps, sent, expected) => {
       expect.assertions(1);
       await setAlice({ steps });
 
-      await save({ steps: sent });
-
-      expect((await storedAt('steps')).map(({ label, owner }) => [label, owner]))
-        .toStrictEqual(expected);
+      expect(await savedSteps(sent)).toStrictEqual(expected);
     });
 
     it.each([
       ['one removed, one alike added after the others',
         [['x', 'a', 1, EVE], ['x', 'b', 1, BOB]], [['x', 'b', 1, null], ['x', 'new', 1, null]],
-        [['b', BOB], ['new', null]]],
+        TOO_MANY],
       ['one removed, another alike edited',
-        [['x', 'a', 1, EVE], ['x', 'b', 1, BOB]], [['x', 'edited', 1, null]], [['edited', null]]],
+        [['x', 'a', 1, EVE], ['x', 'b', 1, BOB]], [['x', 'edited', 1, null]], TOO_MANY],
       ['the last one removed, one without the reference added',
         [['x', 'b', 1, BOB], ['x', 'a', 1, EVE]], [['x', 'b', 1, null], ['x', 'new', 1]],
-        [['b', BOB], ['new', undefined]]],
+        [['b', BOB], ['new', EVE]]],
       ['each edited, one taking a value of the next',
         [['x', 'a', 1, EVE], ['x', 'b', 2, BOB]], [['x', 'a2', 2, null], ['x', 'b2', 3, null]],
-        [['a2', EVE], ['b2', BOB]]],
+        TOO_MANY],
       ['one removed, another edited in a single field',
-        [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['y', 'edited', 2, null]], [['edited', BOB]]],
+        [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['y', 'edited', 2, null]], TOO_MANY],
       ['one removed, another edited, a third added',
         [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['y', 'b', 3, null], ['z', 'new', 9, null]],
-        [['b', BOB], ['new', null]]],
+        TOO_MANY],
       ['a hidden one removed, a visible one emptied, a third added',
         [['x', 'a', 1, EVE], ['y', 'v', 2, CAROL]], [['y', 'v', 2, null], ['y', 'new', 5, null]],
-        [['v', null], ['new', null]]],
+        TOO_MANY],
       ['one moved and edited, its neighbour unchanged',
         [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['y', 'b', 3, null], ['x', 'a', 1, null]],
-        [['b', BOB], ['a', EVE]]],
+        TOO_MANY],
       ['two moved and edited',
         [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['y', 'b', 3, null], ['x', 'a', 4, null]],
-        [['b', BOB], ['a', EVE]]],
+        TOO_MANY],
       ['one edited to read as the next',
         [['x', 'a', 1, EVE], ['x', 'b', 1, BOB]], [['x', 'b', 1, null], ['x', 'b', 1, null]],
         [['b', EVE], ['b', BOB]]],
       ['two removed, one with a single value of the first added',
-        [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['x', 'new', 9, null]], [['new', null]]],
+        [['x', 'a', 1, EVE], ['y', 'b', 2, BOB]], [['x', 'new', 9, null]], TOO_MANY],
       ['one replaced by two, the first sharing a single value',
         [['x', 'a', 1, EVE]], [['x', 'new', 9, null], ['k', 'new2', 8, null]],
-        [['new', null], ['new2', null]]],
+        TOO_MANY],
       ['the first removed, the others alike',
         [['x', 'a', 1, EVE], ['x', 'v', 1, BOB], ['x', 'v', 1, EVE]],
         [['x', 'v', 1, null], ['x', 'v', 1, null]], [['v', BOB], ['v', EVE]]],
@@ -248,7 +261,7 @@ describe('service > scope of the references held by nested objects and several k
       ['one removed, one alike left further on, the last edited',
         [['x', 'v', 1, BOB], ['x', 'a', 1, BOB], ['x', 'v', 1, EVE], ['x', 'z', 1, BOB]],
         [['x', 'a', 1, null], ['x', 'v', 1, null], ['x', 'z', 2, null]],
-        [['a', BOB], ['v', EVE], ['z', BOB]]],
+        TOO_MANY],
       ['one added between two and others alike',
         [['x', 'a', 1, BOB], ['x', 'v', 1, BOB], ['x', 'v', 1, EVE]],
         [['x', 'a', 1, null], ['y', 'new', 9, null], ['x', 'v', 1, null], ['x', 'v', 1, null]],
@@ -259,10 +272,10 @@ describe('service > scope of the references held by nested objects and several k
       ['one removed and one added, two alike apart',
         [['x', 'v', 1, BOB], ['x', 'a', 2, BOB], ['x', 'v', 1, EVE]],
         [['x', 'a', 2, null], ['x', 'v', 1, null], ['y', 'new', 9, null]],
-        [['a', BOB], ['v', EVE], ['new', null]]],
+        TOO_MANY],
       ['one of two alike in a row removed',
         [['x', 'v', 1, BOB], ['x', 'v', 1, EVE], ['x', 'a', 2, BOB]],
-        [['x', 'v', 1, null], ['x', 'a', 2, null]], [['v', null], ['a', BOB]]],
+        [['x', 'v', 1, null], ['x', 'a', 2, null]], ALIKE],
       ['one of two alike holding the same key removed',
         [['x', 'v', 1, BOB], ['x', 'v', 1, BOB], ['x', 'a', 2, EVE]],
         [['x', 'v', 1, null], ['x', 'a', 2, null]], [['v', BOB], ['a', EVE]]],
@@ -273,7 +286,7 @@ describe('service > scope of the references held by nested objects and several k
       ['one moved past others alike holding another key',
         [['x', 'v', 1, BOB], ['x', 'a', 2, BOB], ['x', 'v', 1, EVE], ['x', 'b', 3, EVE]],
         [['x', 'a', 2, null], ['x', 'v', 1, null], ['x', 'b', 3, null], ['x', 'v', 1, null]],
-        [['a', BOB], ['v', EVE], ['b', EVE], ['v', null]]],
+        [['a', BOB], ['v', BOB], ['b', EVE], ['v', EVE]]],
       ['one repeated',
         [['x', 'v', 1, BOB], ['x', 'a', 2, EVE]],
         [['x', 'v', 1, null], ['x', 'v', 1, null], ['x', 'a', 2, null]],
@@ -281,18 +294,18 @@ describe('service > scope of the references held by nested objects and several k
       ['one of two alike removed, the other repeated',
         [['x', 'v', 1, BOB], ['x', 'a', 2, BOB], ['x', 'v', 1, EVE]],
         [['x', 'a', 2, null], ['x', 'v', 1, null], ['x', 'v', 1, null]],
-        [['a', BOB], ['v', null], ['v', null]]],
+        [['a', BOB], ['v', BOB], ['v', EVE]]],
       ['one of two alike removed, another edited to read as it',
         [['x', 'v', 1, BOB], ['x', 'v', 1, BOB], ['x', 'a', 2, EVE], ['y', 'b', 3, EVE], ['x', 'c', 4, EVE]],
         [['x', 'v', 1, null], ['x', 'a', 2, null], ['x', 'v', 1, null], ['x', 'c', 4, null]],
-        [['v', BOB], ['a', EVE], ['v', EVE], ['c', EVE]]],
+        [['v', BOB], ['a', EVE], ['v', BOB], ['c', EVE]]],
       ['one added, the next edited to read as the last',
         [['y', 'a', 1, EVE], ['x', 'v', 2, BOB]],
         [['z', 'n', 3, null], ['x', 'v', 2, null], ['x', 'v', 2, null]],
-        [['n', null], ['v', null], ['v', null]]],
+        TOO_MANY],
       ['one removed, the next emptied and given a value of it',
-        [['x', 'a', 1, EVE], ['y', 'v', 2, CAROL]], [['x', 'v', 3, null]], [['v', null]]],
-    ])('puts a hidden key back only where the request tells whose it is: %s', async (_name, before, sent, expected) => {
+        [['x', 'a', 1, EVE], ['y', 'v', 2, CAROL]], [['x', 'v', 3, null]], TOO_MANY],
+    ])('puts a hidden key back where the request tells whose it is, else refuses the save: %s', async (_name, before, sent, expected) => {
       expect.assertions(1);
       const elements = (rows) => json(rows
         .map(([group, label, rank, owner]) => ({
@@ -300,10 +313,7 @@ describe('service > scope of the references held by nested objects and several k
         })));
       await setAlice({ steps: elements(before) });
 
-      await save({ steps: elements(sent) });
-
-      expect((await storedAt('steps')).map(({ label, owner }) => [label, owner]))
-        .toStrictEqual(expected);
+      expect(await savedSteps(elements(sent))).toStrictEqual(expected);
     });
 
     it.each([
@@ -434,7 +444,7 @@ describe('service > scope of the references held by nested objects and several k
         .toStrictEqual([[BOB, 5], [null, 6]]);
     });
 
-    it('follows edited elements that only their other values together identify', async () => {
+    it('follows the elements of a long list one of which is removed', async () => {
       expect.assertions(1);
       const steps = Array.from({ length: 1000 }, (_value, index) => ({
         label: `l${index}`,
@@ -445,7 +455,7 @@ describe('service > scope of the references held by nested objects and several k
       await setAlice({ steps });
 
       await save({
-        steps: steps.slice(1).map((step, index) => ({ ...step, label: `e${index}`, owner: null })),
+        steps: steps.slice(1).map((step) => ({ ...step, owner: null })),
       });
 
       expect((await storedAt('steps')).map(({ owner }) => owner))
@@ -478,8 +488,8 @@ describe('service > scope of the references held by nested objects and several k
     });
 
     it.each([
-      ['another one', { quantity: 9 }, null], ['the same one edited', { quantity: 1, note: 'n' }, BOB],
-    ])('tells whether the only element sent without its id is %s', async (_name, sent, owner) => {
+      ['edited', { quantity: 9 }], ['given another field', { quantity: 1, note: 'n' }],
+    ])('keeps the hidden key of the only element, sent without its id: %s', async (_name, sent) => {
       expect.assertions(1);
       await Client.collection.updateOne(
         { _id: new mongoose.Types.ObjectId(ALICE) },
@@ -496,7 +506,7 @@ describe('service > scope of the references held by nested objects and several k
 
       await save({ lines: [{ ...sent, owner: null }] });
 
-      expect((await storedAt('lines'))[0].owner).toBe(owner);
+      expect((await storedAt('lines'))[0].owner).toBe(BOB);
     });
 
     it.each([
@@ -513,17 +523,17 @@ describe('service > scope of the references held by nested objects and several k
       expect((await storedAt('steps')).map(({ owner }) => owner)).toStrictEqual(owners);
     });
 
-    it('follows an element sent without its id that shares what every other holds', async () => {
+    it('follows elements sent without their ids nor the fields the schema does not declare', async () => {
       expect.assertions(1);
       const lines = [[1, BOB], [2, EVE], [3, BOB]].map(([quantity, owner], index) => ({
-        _id: new mongoose.Types.ObjectId(`${ALICE.slice(0, -1)}${index}`), quantity, note: 'same', owner: new mongoose.Types.ObjectId(owner),
+        _id: new mongoose.Types.ObjectId(`${ALICE.slice(0, -1)}${index}`), quantity, note: `n${index}`, owner: new mongoose.Types.ObjectId(owner),
       }));
       await Client.collection
         .updateOne({ _id: new mongoose.Types.ObjectId(ALICE) }, { $set: { lines } });
 
-      await save({ lines: [7, 8, 3].map((quantity) => ({ quantity, note: 'same', owner: null })) });
+      await save({ lines: [2, 3].map((quantity) => ({ quantity, owner: null })) });
 
-      expect((await storedAt('lines')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE, BOB]);
+      expect((await storedAt('lines')).map(({ owner }) => owner)).toStrictEqual([EVE, BOB]);
     });
 
     it('follows elements whose ids are objects', async () => {
