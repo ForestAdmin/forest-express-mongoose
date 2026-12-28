@@ -4,6 +4,7 @@ import mongooseConnect from '../../utils/mongoose-connect';
 import getSchema from '../../../src/adapters/mongoose';
 import Flattener from '../../../src/services/flattener';
 import ResourcesGetter from '../../../src/services/resources-getter';
+import ResourceGetter from '../../../src/services/resource-getter';
 import ResourceUpdater from '../../../src/services/resource-updater';
 import EmbeddedDocumentUpdater from '../../../src/services/embedded-document-updater';
 import HasManyGetter from '../../../src/services/has-many-getter';
@@ -321,6 +322,17 @@ describe('service > scope of the references held by nested objects and several k
       await save({ seats: [one, other] });
 
       expect((await storedAt('seats')).map(({ by }) => by.owner)).toStrictEqual([BOB, EVE]);
+    });
+
+    it.each([
+      ['emptied', []], ['cleared', null], ['one element removed', [{ owner: null }]],
+    ])('refuses such a list %s when nothing of its elements is served', async (_name, sent) => {
+      expect.assertions(2);
+      const steps = [{ owner: BOB }, { owner: EVE }];
+      await setAlice({ steps });
+
+      expect(await refusal({ steps: sent })).toContain(REFUSED);
+      expect(await storedAt('steps')).toStrictEqual(steps);
     });
 
     it('refuses such a list alike whichever key is sent', async () => {
@@ -834,6 +846,14 @@ describe('service > scope of the references held by nested objects and several k
       scopes = {};
 
       expect(await countCars('tag', 'equal', BOB)).toBe(1);
+    });
+
+    it('serves the plain value that a record of no kind holds there', async () => {
+      expect.assertions(1);
+      const [{ _id }] = await Base.create([{ word: 'plain', tag: CAROL }]);
+      const served = await new ResourceGetter(Base, { recordId: _id, timezone }, user).perform();
+
+      expect(json(served)).toMatchObject({ word: 'plain', tag: CAROL });
     });
 
     it('groups by the plain values that other kinds hold there', async () => {

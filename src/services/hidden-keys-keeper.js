@@ -53,20 +53,20 @@ function hasHiddenValues(stored, sent, hidden) {
   return hidden.every((value) => countsSent[value] >= countsStored[value]);
 }
 
-const isBlank = (value) => _.isNil(value)
-  || (_.isObject(value) && Object.values(value).every(isBlank));
-
-// Whether a value is sent back as it was served, whatever is sent for its empty fields. Not every
-// sender gives the ids back.
+// Whether a value is sent back as it was served. Not every sender gives the ids back, nor tells an
+// empty field, list or object from a missing one.
 function isAsServed(served, sent) {
-  if (isBlank(served) || isBlank(sent)) return isBlank(served) && isBlank(sent);
-  if (Array.isArray(served) && Array.isArray(sent)) {
-    return served.length === sent.length
-      && served.every((held, index) => isAsServed(held, sent[index]));
+  if (Array.isArray(served ?? sent)) {
+    const [one, other] = [served ?? [], sent ?? []];
+    return Array.isArray(other) && one.length === other.length
+      && one.every((held, index) => isAsServed(held, other[index]));
   }
-  if (!_.isPlainObject(served) || !_.isPlainObject(sent)) return _.isEqual(served, sent);
-  return _.union(Object.keys(served), Object.keys(sent)).every((name) => (
-    (name === '_id' && !('_id' in sent)) || isAsServed(served[name], sent[name])));
+  if (_.isPlainObject(served ?? sent)) {
+    const [one, other] = [served ?? {}, sent ?? {}];
+    return _.isPlainObject(other) && _.union(Object.keys(one), Object.keys(other)).every((name) => (
+      (name === '_id' && !('_id' in other)) || isAsServed(one[name], other[name])));
+  }
+  return _.isEqual(served ?? null, sent ?? null);
 }
 
 /*

@@ -146,7 +146,9 @@ function findAt(type, path, record, add) {
   const references = referencesOf(type);
   const addAll = (place) => references.forEach((reference) => add(place, reference));
   if (!type || !_.isObject(value)) {
-    if (!_.isNil(value)) addAll(path);
+    if (_.isNil(value)) return;
+    // A plain value, which another kind may hold a reference in place of.
+    if (references.length) addAll(path); else add(path, null);
     return;
   }
 
