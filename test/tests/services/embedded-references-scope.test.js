@@ -174,12 +174,12 @@ describe('service > scope of the references held by nested objects and several k
   ).value);
 
   describe('when saving', () => {
-    const TOO_MANY = 'Your changes to "steps" were not saved, because there are too many at once. '
-      + 'Make one change at a time: edit, add or remove a row, save, then make the next change. '
-      + 'If you made only one, someone else changed the list: reload the page and try again.';
+    const TOO_MANY = 'Your changes to "steps" were not saved, because there are too many at once '
+      + 'or someone else changed the list. Reload the page, then make one change at a time: edit, '
+      + 'add or remove a row, and save before the next change.';
     const ALIKE = 'The row was not removed from "steps", because another row looks the same to you and '
-      + 'they may differ in data you cannot see. Edit the row you want to remove so that it is '
-      + 'different, save, then remove it. Or ask someone with more access to remove it.';
+      + 'they may differ in data you cannot see. Reload the page, edit the row you want to remove so '
+      + 'that it is different, save, then remove it. Or ask someone with more access to remove it.';
     // The label and the owner of the steps once saved, or why the save is refused.
     const savedSteps = async (steps) => {
       const before = await storedAt('steps');
