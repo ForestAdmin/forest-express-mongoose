@@ -86,23 +86,38 @@ function schemasAt(type, names) {
     schemasAt(schema.paths[names.slice(0, index + 1).join('.')], names.slice(index + 1)))));
 }
 
+// Whether two types hold the same references at the same places.
+function holdAlike(type, other, seen = new Set()) {
+  if (!type || !other) return type === other;
+  if (type.instance !== other.instance || !_.isEqual(referencesOf(type), referencesOf(other))) {
+    return false;
+  }
+  if (type === other || seen.has(type)) return true;
+  seen.add(type);
+  const [schemas, others] = [type, other].map(embeddedSchemas);
+  return schemas.length === others.length
+    && schemas.every(({ paths }, index) => {
+      const { paths: otherPaths } = others[index];
+      return _.union(Object.keys(paths), Object.keys(otherPaths))
+        .filter((name) => [paths, otherPaths].some((one) => referencesBeneath(one[name]).length))
+        .every((name) => holdAlike(paths[name], otherPaths[name], seen));
+    })
+    && holdAlike(elementTypeOf(type), elementTypeOf(other), seen);
+}
+
 /**
  * What the object embedded at a place of a record tells its kind with, and the paths two kinds of
- * it declare alike.
- * @returns {{ kindField: string, sharedPaths: (one: any, other: any) => string[] }[]}
+ * it declare alike: an unknown kind may be any.
+ * @returns {{ kindField: string, sharedPaths: (one: object, other: object) => string[] }[]}
  */
 export const kindsAt = (model, path) => schemasAt(model, path.split('.'))
   .filter((schema) => kindsOf(schema).length)
   .map((schema) => ({
     kindField: schema.options?.discriminatorKey ?? '__t',
-    sharedPaths: (...kinds) => {
-      const [one, other] = kinds.map((kind) => kindsOf(schema)
-        .find(({ discriminatorMapping }) => discriminatorMapping?.value === kind) ?? schema);
-      return Object.keys(schema.paths).filter((name) => {
-        const [type, otherType] = [one.paths[name], other.paths[name]];
-        return type?.instance === otherType?.instance
-          && _.isEqual(referencesBeneath(type), referencesBeneath(otherType));
-      });
+    sharedPaths: (...objects) => {
+      const [one, ...others] = objects.flatMap((object) => schemasOf(schema, object));
+      return Object.keys(one.paths)
+        .filter((name) => others.every(({ paths }) => holdAlike(one.paths[name], paths[name])));
     },
   }));
 

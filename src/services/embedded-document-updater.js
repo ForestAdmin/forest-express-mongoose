@@ -35,7 +35,7 @@ class EmbeddedDocumentUpdater {
         recordId,
         user: this._user,
         timezone: this._params.timezone,
-        isElement: true,
+        elementPath: path,
       });
     }
   }

@@ -219,10 +219,7 @@ function withHiddenKeys(stored, served, sent, path, context) {
   const otherKind = sent && context.kindsAt(path).find(({ kindField }) => (
     sent[kindField] !== undefined
       && !_.isEqual(sent[kindField] ?? null, stored[kindField] ?? null)));
-  const kept = otherKind ? _.pick(
-    stored,
-    otherKind.sharedPaths(stored[otherKind.kindField], sent[otherKind.kindField]),
-  ) : stored;
+  const kept = otherKind ? _.pick(stored, otherKind.sharedPaths(stored, sent)) : stored;
   return {
     ...sent,
     ..._.omitBy(_.mapValues(kept, (value, name) => (
@@ -309,33 +306,39 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
 /**
  * The error of a refused save, without its message when that may write out a hidden key: one put
  * back, when the value refused is not the one sent, or another one of the index refusing it.
- * @param {boolean} context.isElement whether one element of a list is saved
+ * @param {string} [context.elementPath] the place of the one element of a list that is saved
  */
 export async function withoutHiddenKeys(error, sent, saved, {
-  model, recordId, user, timezone, isElement = false,
+  model, recordId, user, timezone, elementPath,
 }) {
   if (!isRefusedSave(error)) return error;
 
   const refusedPaths = error.path ? [error.path]
     : Object.keys(error.errors ?? error.keyPattern ?? {});
-  if (_.isEqual(sent, saved)) {
-    if (!isDuplicateKey(error)) return error;
-    const others = refusedPaths.filter((path) => isElement || !_.has(sent, path));
-    // Old versions of MongoDB do not tell the fields of the index: it may be any.
-    if (refusedPaths.length && !others.length) return error;
-    // Along a list, the path of an index names no place.
-    const names = others.map((path) => path.split('.')[0]);
-    const read = (record) => (names.length ? _.pick(record, names) : record);
-    // What cannot be read may be hidden.
-    const isShown = await readRecord(model, recordId, user, timezone)
-      .then(({ stored, served }) => _.isEqual(read(stored), read(served)), () => false);
-    if (isShown) return error;
-  }
-  const isMissing = (path) => error.errors?.[path]?.kind === 'required';
   // Named without a place in a list, which counts the keys put back.
   const withoutPlace = (path) => path.replace(/\.\d+(\..*)?$/, '');
+  // What cannot be read may be hidden.
+  const record = await readRecord(model, recordId, user, timezone).catch(() => null);
+  const isShown = (paths) => record !== null && (paths.length
+    ? _.isEqual(_.at(record.stored, paths), _.at(record.served, paths))
+    : _.isEqual(record.stored, record.served));
+  // Sent in a list, a key may be the one hidden there: the answer does not tell.
+  const mayTell = (path) => Array.isArray(_.get(sent, path))
+    && !isShown([elementPath ? `${elementPath}.${path}` : path]);
+  if (_.isEqual(sent, saved)) {
+    if (isDuplicateKey(error)) {
+      const others = refusedPaths.filter((path) => elementPath || !_.has(sent, path));
+      if (refusedPaths.length && !others.length) return error;
+      // Along a list, the path of an index names no place. Old versions of MongoDB do not tell the
+      // fields of the index: it may be any.
+      if (isShown(others.map((path) => path.split('.')[0]))) return error;
+    } else if (!refusedPaths.map(withoutPlace).some(mayTell)) {
+      return error;
+    }
+  }
+  const isMissing = (path) => error.errors?.[path]?.kind === 'required';
   // The path refused in an element does not tell where in it.
-  const isAsSent = (path) => !isElement && _.has(sent, path)
+  const isAsSent = (path) => !elementPath && _.has(sent, path) && !mayTell(path)
     && _.isEqual(_.get(sent, path), _.get(saved, path));
   if (refusedPaths.length && refusedPaths
     .every((path) => isMissing(path) || isAsSent(withoutPlace(path)))) return error;

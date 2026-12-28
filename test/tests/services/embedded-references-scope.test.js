@@ -60,6 +60,7 @@ describe('service > scope of the references held by nested objects and several k
       lost: [{ type: Schema.Types.ObjectId, ref: 'ErMissing' }],
       spots: { type: Map, of: event },
       grid: [[ref]],
+      groups: [new Schema({ pals: [ref] }, withoutId)],
       teams: { type: Map, of: [ref] },
       notes: [note],
       seats: [new Schema({
@@ -82,6 +83,7 @@ describe('service > scope of the references held by nested objects and several k
     Object.entries({
       Linked: { on: { type: String, ref: 'ErClient' }, body: { owner: ref } },
       Labelled: { on: { type: String, ref: 'ErTag' }, body: { owner: String } },
+      Bare: {},
     }).forEach(([kind, fields]) => Client.schema.path('notes').discriminator(kind, new Schema(fields, withoutId)));
     const events = Client.schema.path('events');
     Object.entries({
@@ -99,6 +101,8 @@ describe('service > scope of the references held by nested objects and several k
       },
       Kept: { gone: { type: String, ref: 'ErTag' } },
       Found: { place: ref },
+      Given: { target: ref, inner: new Schema({ owner: ref, text: String }, withoutId) },
+      Lent: { target: ref, inner: new Schema({ owner: String, text: ref }, withoutId) },
       Tied: { tie: ref },
       Noted: { tie: String },
       Dated: { tie: Date },
@@ -566,6 +570,54 @@ describe('service > scope of the references held by nested objects and several k
       });
 
       expect(await storedAt('events')).toStrictEqual([...events.slice(0, 2), { kind: 'Tagged', target: 'y' }]);
+    });
+
+    it.each([
+      ['Owned', { target: BOB }, 'Given', { target: BOB }],
+      ['Owned', { target: BOB }, 'Tagged', { target: null }],
+      ['Given', { target: BOB, inner: { owner: BOB } }, 'Lent', { target: BOB, inner: { owner: null } }],
+    ])('keeps the hidden keys two kinds of objects declare alike: %s given %j to %s', async (from, held, to, expected) => {
+      expect.assertions(1);
+      await setAlice({ events: [{ kind: from, ...held }] });
+      const [served] = json(await redactCopies(Client, [{ events: await storedAt('events') }], user, { timezone }));
+
+      await save({ events: [{ ...served.events[0], kind: to }] });
+
+      expect(await storedAt('events')).toStrictEqual([{ kind: to, ...expected }]);
+    });
+
+    it('puts no hidden key of an object of an unknown kind back under a text', async () => {
+      expect.assertions(1);
+      await Client.collection.updateOne({ name: 'Alice' }, {
+        $set: { notes: [{ kind: 'Removed', on: BOB, body: { text: 'a' } }] },
+      });
+
+      await save({ notes: [{ kind: 'Bare', on: null, body: { text: 'a' } }] });
+
+      expect(await storedAt('notes')).toStrictEqual([{ kind: 'Bare', on: null, body: { text: 'a' } }]);
+    });
+
+    it.each([
+      ['a list', (key) => ({ friends: [key, 'zz'] })],
+      ['a list beside another field', (key) => ({ friends: [key, 'zz'], meta: { owner: null, note: 'n' } })],
+      ['a list, twice', (key) => ({ friends: ['zz', key, key] })],
+    ])('explains a refused save alike whichever key is sent: %s', async (_name, values) => {
+      expect.assertions(2);
+      await setAlice({ friends: [BOB], meta: { owner: BOB, note: 'n' } });
+
+      expect(await refusal(values(BOB))).toBe('CastError: The value of "friends" is not valid.');
+      expect(await refusal(values(EVE))).toBe('CastError: The value of "friends" is not valid.');
+    });
+
+    it('explains the refusal of an element alike whichever key is sent', async () => {
+      expect.assertions(2);
+      await setAlice({ groups: [{ pals: [BOB] }] });
+      const refusalOf = (key) => new EmbeddedDocumentUpdater(
+        Client, { timezone, recordId: ALICE, recordIndex: '0' }, 'groups', { pals: [key, 'zz'] }, user,
+      ).perform().catch(({ message }) => message);
+
+      expect(await refusalOf(BOB)).toBe('The value of "pals" is not valid.');
+      expect(await refusalOf(EVE)).toBe('The value of "pals" is not valid.');
     });
 
     it('keeps the hidden keys of a record a hook of the project leaves out', async () => {
