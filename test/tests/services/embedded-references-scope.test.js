@@ -307,6 +307,26 @@ describe('service > scope of the references held by nested objects and several k
         .toStrictEqual(expected);
     });
 
+    it('follows elements moved, the values of which only their types tell apart', async () => {
+      expect.assertions(1);
+
+      expect(await savedRaw('seats', [
+        { role: 'a', settings: { x: 1 }, client: BOB }, { role: 'a', settings: { x: '1' }, client: EVE },
+      ], ([first, second]) => [second, first])).toStrictEqual([['a', EVE], ['a', BOB]]);
+    });
+
+    // Mongoose itself is slow to save such a name: a refused save does not reach it.
+    it('refuses in time a save where a field of an element has a long name', async () => {
+      expect.assertions(1);
+      const settings = { ['x'.repeat(36000)]: Object.fromEntries(Array.from({ length: 6000 }, (_value, index) => [`k${index}`, 1])) };
+
+      expect(await savedRaw(
+        'seats',
+        [{ role: 'a', client: BOB }, { role: 'b', client: EVE }],
+        ([first, second]) => [{ ...first, settings }, second, { role: 'n' }],
+      )).toBe('Your changes to "seats" were not saved');
+    }, 5000);
+
     it('leaves a flattened list that is not sent as stored', async () => {
       expect.assertions(1);
       const { _id } = await Flat.create({ details: { pals: [BOB, CAROL], note: 'n' } });
