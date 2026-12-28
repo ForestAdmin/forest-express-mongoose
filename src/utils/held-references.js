@@ -127,11 +127,12 @@ export const listsAlong = (model, path) => path.split('.')
   .filter((prefix) => typesAt(model, prefix).some(({ instance }) => instance === 'Array'));
 
 const isMapElement = (name) => name.includes('$*');
+// The key of the record itself is what names it, whatever it is made of.
+const isInId = (path) => path.split('.')[0] === '_id';
 
 function findIn(schemas, prefix, record, add) {
   schemas.forEach((schema) => Object.entries(schema.paths).forEach(([name, type]) => {
-    // The key of the record itself is what names it, whatever it is made of.
-    if (isMapElement(name) || (!prefix && name.split('.')[0] === '_id')) return;
+    if (isMapElement(name) || (!prefix && isInId(name))) return;
     // The two call each other: an element of a list may be an object holding references.
     // eslint-disable-next-line no-use-before-define
     findAt(type, `${prefix}${name}`, record, add);
@@ -214,6 +215,7 @@ export const referencesInValue = (model, schema, path, name, holder) => placesOf
     .filter(([joined]) => joined === path || joined.startsWith(`${path}.`))
     .map(([joined, reference]) => [`${name}${joined.slice(path.length)}`, reference]),
   (add) => {
+    if (isInId(path)) return;
     typesAt(model, path).forEach((type) => findAt(type, name, holder, add));
     typesBeneathIn(model.schema, path)
       .filter(([rest]) => !isMapElement(rest))

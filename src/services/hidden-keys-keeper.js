@@ -330,10 +330,12 @@ export async function withoutHiddenKeys(error, sent, saved, {
   if (_.isEqual(sent, saved)) {
     if (isDuplicateKey(error)) {
       const others = refusedPaths.filter((path) => elementPath || !_.has(sent, path));
-      if (refusedPaths.length && !others.length) return error;
+      if (refusedPaths.length && !others.length && !refusedPaths.some(mayTell)) return error;
       // Along a list, the path of an index names no place. Old versions of MongoDB do not tell the
       // fields of the index: it may be any.
-      if (isShown(others.map((path) => path.split('.')[0]))) return error;
+      if (!refusedPaths.some(mayTell) && isShown(others.map((path) => path.split('.')[0]))) {
+        return error;
+      }
     } else if (!refusedPaths.map(withoutPlace).some(mayTell)) {
       return error;
     }

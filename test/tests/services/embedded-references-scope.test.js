@@ -119,6 +119,7 @@ describe('service > scope of the references held by nested objects and several k
     Order = mongoose.model('ErOrder', new Schema({
       buyer: ref, amount: Schema.Types.Decimal128,
     }), 'er_orders');
+    mongoose.model('ErSeat', new Schema({ _id: { client: ref, rank: Number } }), 'er_seats');
     Flat = mongoose.model('ErFlat', new Schema({
       details: { pals: [ref], note: String },
     }), 'er_flats');
@@ -611,6 +612,20 @@ describe('service > scope of the references held by nested objects and several k
       expect(await refusal(values(EVE))).toBe('CastError: The value of "friends" is not valid.');
     });
 
+    it('explains the refusal of a unique index alike whichever key is sent in a list', async () => {
+      expect.assertions(1);
+      await setAlice({ friends: [BOB] });
+      await Client.updateOne({ _id: CAROL }, { friends: [BOB, EVE] });
+      await Client.collection.createIndex({ friends: 1, name: 1 }, { name: 'er_unique', unique: true });
+
+      const refusals = [
+        await refusal({ friends: [BOB], name: 'Carol' }), await refusal({ friends: [EVE], name: 'Carol' }),
+      ];
+      await Client.collection.dropIndex('er_unique');
+
+      expect(refusals).toStrictEqual(Array(2).fill('MongoServerError: The value of "friends, name" is not valid.'));
+    });
+
     it('explains the refusal of an element alike whichever key is sent', async () => {
       expect.assertions(2);
       await setAlice({ groups: [{ pals: [BOB] }] });
@@ -1101,6 +1116,18 @@ describe('service > scope of the references held by nested objects and several k
   describe('when grouping a pie chart', () => {
     // eslint-disable-next-line jest/no-hooks
     beforeEach(() => Order.create({ buyer: ALICE, amount: '1.5' }));
+
+    it('keeps the slices of a record id holding a reference apart', async () => {
+      expect.assertions(1);
+      const Seat = mongoose.model('ErSeat');
+      await Seat.create([{ _id: { client: BOB, rank: 1 } }, { _id: { client: EVE, rank: 1 } }]);
+
+      const { value } = await new PieStatGetter(
+        Seat, { timezone, groupByFieldName: '_id', aggregator: 'Count' }, null, user,
+      ).perform();
+
+      expect(json(value).map(({ key }) => key.client).sort()).toStrictEqual([BOB, EVE]);
+    });
 
     it.each([
       ['buyer:lines.extra', [{ owner: null, code: null }]],
