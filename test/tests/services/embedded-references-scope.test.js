@@ -62,6 +62,10 @@ describe('service > scope of the references held by nested objects and several k
       grid: [[ref]],
       teams: { type: Map, of: [ref] },
       notes: [note],
+      seats: [new Schema({
+        role: String, tags: [String], extra: { note: String }, client: { _id: ref, name: String },
+      }, withoutId)],
+      members: [new Schema({ _id: ref, role: String })],
     });
     clientSchema.pre('findOne', function leaveOut() { if (isLeftOutByHook) this.where({ name: 'nobody' }); });
     clientSchema.pre('findOneAndUpdate', () => { if (hookError) throw hookError; });
@@ -185,6 +189,88 @@ describe('service > scope of the references held by nested objects and several k
       return error.status === 400 && JSON.stringify(after) === JSON.stringify(before)
         ? error.message : error;
     };
+
+    // Stored as they are, without what mongoose adds or converts.
+    const savedRaw = async (name, stored, change) => {
+      const oid = (id) => new mongoose.Types.ObjectId(id);
+      await Client.collection.updateOne({ _id: oid(ALICE) }, {
+        $set: {
+          [name]: stored.map((row) => ({
+            ...row,
+            ...(row._id && { _id: oid(row._id) }),
+            ...(row.client && { client: { _id: oid(row.client) } }),
+          })),
+        },
+      });
+      const [served] = json(await redactCopies(
+        Client, [await Client.findById(ALICE).lean()], user, { timezone },
+      ));
+      const error = await save({ [name]: change(served[name]) })
+        .then(() => null, (refused) => refused);
+      return error ? error.message.split(',')[0]
+        : (await storedAt(name)).map(({ role, client, _id }) => [role, client?._id ?? _id ?? null]);
+    };
+    const withTags = (rows) => rows.map((row) => ({ tags: [], ...row }));
+    const known = (rows) => rows.map(({ legacy, ...row }) => row);
+
+    it.each([
+      ['a visible one alike but for its key removed',
+        [{ role: 'r', client: CAROL }, { role: 'r', client: BOB }],
+        ([, second]) => [second], [['r', BOB]]],
+      ['a visible one alike but for its key added',
+        [{ role: 'r', client: BOB }],
+        (rows) => [{ role: 'r', client: { _id: CAROL } }, ...rows], [['r', CAROL], ['r', BOB]]],
+      ['one of two alike holding other keys removed',
+        [{ role: 'r', client: BOB }, { role: 'r', client: EVE }],
+        ([, second]) => [second], 'The row was not removed from "seats"'],
+      ['one edited, a missing list sent empty',
+        [{ role: 'a', client: BOB }, { role: 'b', client: EVE }],
+        ([first, second]) => withTags([{ ...first, role: 'z' }, second]), [['z', BOB], ['b', EVE]]],
+      ['one removed, a missing list sent empty',
+        [{ role: 'a', client: BOB }, { role: 'b', client: EVE, tags: [] }],
+        ([, second]) => withTags([second]), [['b', EVE]]],
+      ['one added, a missing list sent empty',
+        [{ role: 'a', client: BOB }, { role: 'b', client: EVE }],
+        (rows) => withTags([...rows, { role: 'n' }]), [['a', BOB], ['b', EVE], ['n', null]]],
+      ['one alike but for a field the interface does not know removed',
+        [{ role: 'a', legacy: 1, client: BOB }, { role: 'a', client: EVE }],
+        ([first]) => known([first]), 'The row was not removed from "seats"'],
+      ['another removed beside two alike but for such a field',
+        [{ role: 'a', legacy: 1, client: BOB }, { role: 'a', client: EVE }, { role: 'b' }],
+        (rows) => known(rows.slice(0, 2)), [['a', BOB], ['a', EVE]]],
+      ['one edited, such a field having the name of a known one',
+        [
+          {
+            role: 'a', note: 'x', extra: { note: 'n' }, client: BOB,
+          },
+          {
+            role: 'b', note: 'y', extra: { note: 'n' }, client: EVE,
+          },
+        ],
+        ([{ note: _x, ...first }, { note: _y, ...second }]) => [{ ...first, role: 'z' }, second],
+        [['z', BOB], ['b', EVE]]],
+      ['one edited, another holding a number where a text is declared',
+        [{ role: 75001, client: BOB }, { role: 'b', client: EVE }],
+        ([first, second]) => [{ ...first, role: '75001' }, { ...second, role: 'z' }],
+        [['75001', BOB], ['z', EVE]]],
+    ])('follows elements as the interface sends them back: %s', async (_name, stored, change, expected) => {
+      expect.assertions(1);
+
+      expect(await savedRaw('seats', stored, change)).toStrictEqual(expected);
+    });
+
+    it.each([
+      ['a visible one alike added', [{ role: 'r', _id: BOB }],
+        (rows) => [{ role: 'r', _id: CAROL }, ...rows], [['r', CAROL], ['r', BOB]]],
+      ['a visible one alike removed', [{ role: 'r', _id: CAROL }, { role: 'r', _id: BOB }],
+        ([, second]) => [second], 'The row was not removed from "members"'],
+      ['one of two hidden ones removed', [{ role: 'r', _id: EVE }, { role: 's', _id: BOB }],
+        ([, second]) => [second], [['s', BOB]]],
+    ])('follows elements whose id is the reference: %s', async (_name, stored, change, expected) => {
+      expect.assertions(1);
+
+      expect(await savedRaw('members', stored, change)).toStrictEqual(expected);
+    });
 
     it('leaves a flattened list that is not sent as stored', async () => {
       expect.assertions(1);

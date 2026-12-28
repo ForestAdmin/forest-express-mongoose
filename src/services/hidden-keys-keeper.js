@@ -18,21 +18,30 @@ import { isDuplicateKey, isRefusedSave } from './errors';
 const hasId = (element) => !_.isNil(element?._id);
 
 /*
- * What tells an element from another, by the fields the sender knows: the ids and the empty fields
- * may be left out, and the interface leaves out those the schema does not declare.
+ * What tells a value from another, by the fields at a known path. The interface may leave out an
+ * empty field or send an empty list for a missing one, and sends a number declared a text as text.
  */
-const textOf = (element, isKnown = () => true) => String(JSON.stringify(element, (name, value) => {
-  if (name === '_id' || value === null || !isKnown(name)) return undefined;
-  return _.isPlainObject(value) ? _.fromPairs(_.sortBy(_.toPairs(value), 0)) : value;
-}));
-
-function namesIn(value, names = new Set()) {
+function comparable(value, path, isKnown) {
+  if (_.isNil(value)) return undefined;
+  if (typeof value.toJSON === 'function') return comparable(value.toJSON(), path, isKnown);
   if (Array.isArray(value)) {
-    value.forEach((held) => namesIn(held, names));
-  } else if (_.isPlainObject(value)) {
-    Object.entries(value).forEach(([name, held]) => namesIn(held, names.add(name)));
+    return value.length ? value.map((held) => comparable(held, path, isKnown)) : undefined;
   }
-  return names;
+  if (!_.isPlainObject(value)) return String(value);
+  const held = Object.keys(value).sort().filter((name) => isKnown(`${path}.${name}`))
+    .map((name) => [name, comparable(value[name], `${path}.${name}`, isKnown)])
+    .filter(([, one]) => one !== undefined);
+  return held.length ? held : undefined;
+}
+
+function pathsIn(value, path, paths = new Set()) {
+  if (Array.isArray(value)) {
+    value.forEach((held) => pathsIn(held, path, paths));
+  } else if (_.isPlainObject(value)) {
+    Object.entries(value).forEach(([name, held]) => (
+      pathsIn(held, `${path}.${name}`, paths.add(`${path}.${name}`))));
+  }
+  return paths;
 }
 
 // Where each text sent is among those served, the earliest it can be, or -1 when some moved.
@@ -50,37 +59,41 @@ function locate(from, to) {
  * an element edited is at its place, and those that were not edited read the same. A save that
  * would lose a hidden key, or put it back on another element, is refused.
  */
-function pairByContent(name, stored, served, sent) {
-  const names = namesIn(sent);
-  // The places in a list are names too.
-  const isKnown = (key) => key === '' || names.has(key) || /^\d+$/.test(key);
-  const to = sent.map((element) => textOf(element));
-  const whole = served.map((element) => textOf(element));
-  const from = _.difference(to, whole).length
-    ? served.map((element) => textOf(element, isKnown)) : whole;
+function pairByContent(name, stored, served, sent, isDeclared) {
+  const sentPaths = pathsIn(sent, name);
+  // The interface leaves out the fields the schema does not declare.
+  const isKnown = (path) => isDeclared(path) || sentPaths.has(path);
+  const textOf = (element) => String(JSON.stringify(comparable(element, name, isKnown)));
+  // Not every sender gives the id of an element back.
+  const withoutId = (element) => (_.isPlainObject(element) ? _.omit(element, '_id') : element);
+  const from = served.map((element) => textOf(withoutId(element)));
+  const to = sent.map((element) => textOf(withoutId(element)));
 
   if (from.length === to.length && from.filter((text, index) => text !== to[index]).length <= 1) {
     return new Map(from.map((_text, index) => [index, index]));
   }
 
   const pairs = new Map();
-  // Maps, as a text may be the name of a property every object has.
-  const placesByText = (texts) => texts.reduce((places, text, place) => (
-    places.set(text, [...(places.get(text) ?? []), place])), new Map());
-  const [servedByText, sentByText] = [placesByText(from), placesByText(to)];
-  const isOnlyRemoving = [...sentByText]
-    .every(([text, places]) => places.length <= (servedByText.get(text)?.length ?? 0));
+  const [servedByText, sentByText] = [from, to]
+    .map((texts) => _.groupBy([...texts.keys()], (place) => texts[place]));
+  const isOnlyRemoving = Object.entries(sentByText)
+    .every(([text, places]) => places.length <= (servedByText[text]?.length ?? 0));
 
   const earliest = locate(from, to);
   const latest = locate([...from].reverse(), [...to].reverse()).reverse()
     .map((index) => from.length - 1 - index);
   const isInOrder = !earliest.includes(-1);
+  // What an element holds, its id included when it is itself a hidden key.
+  const storedText = (index) => JSON.stringify([
+    textOf(withoutId(stored[index])),
+    _.isEqual(stored[index]?._id, served[index]?._id) ? null : stored[index]._id,
+  ]);
 
-  servedByText.forEach((alike, text) => {
-    const places = sentByText.get(text) ?? [];
+  Object.entries(servedByText).forEach(([text, alike]) => {
+    const places = sentByText[text] ?? [];
     const isNoneLost = places.length >= alike.length
       || alike.every((index) => _.isEqual(stored[index], served[index]));
-    const isSameStored = () => _.uniqBy(alike, (index) => textOf(stored[index])).length === 1;
+    const isSameStored = () => _.uniqBy(alike, storedText).length === 1;
 
     if (isNoneLost || (isOnlyRemoving && (!places.length || isSameStored()))) {
       places.slice(0, alike.length).forEach((at, rank) => pairs.set(at, alike[rank]));
@@ -100,8 +113,8 @@ function pairByContent(name, stored, served, sent) {
 }
 
 // Which served element each element sent back is. One served that none matches was removed.
-function pairElements(name, stored, served, sent) {
-  if (!sent.some(hasId)) return pairByContent(name, stored, served, sent);
+function pairElements(name, stored, served, sent, isDeclared) {
+  if (!sent.some(hasId)) return pairByContent(name, stored, served, sent, isDeclared);
 
   // Written as JSON sends them back, an id being an object or a date at times.
   const textOfId = (id) => JSON.stringify(id);
@@ -118,7 +131,7 @@ function pairElements(name, stored, served, sent) {
   // Those stored without an id come back without one, as new ones do.
   const [from, to] = [served, sent]
     .map((elements) => [...elements.keys()].filter((index) => !hasId(elements[index])));
-  pairByContent(name, _.at(stored, from), _.at(served, from), _.at(sent, to))
+  pairByContent(name, _.at(stored, from), _.at(served, from), _.at(sent, to), isDeclared)
     .forEach((index, at) => pairs.set(to[at], from[index]));
   return pairs;
 }
@@ -144,6 +157,7 @@ function withHiddenListKeys(stored, served, sent) {
  * by itself
  * @param {(path: string) => boolean} context.isSavedAlone whether a path left out is left as stored
  * @param {(path: string) => object[]} context.kindsAt how an object tells its kind
+ * @param {(path: string) => boolean} context.isDeclared whether the interface knows a path
  */
 function withHiddenKeys(stored, served, sent, path, context) {
   if (_.isEqual(stored, served) || context.isOwnField(path)) return sent;
@@ -157,7 +171,8 @@ function withHiddenKeys(stored, served, sent, path, context) {
     }
     if (sent === undefined) return stored;
     if (!Array.isArray(sent)) return sent;
-    const pairs = pairElements(path.replace(/\.\d+(?=\.|$)/g, ''), stored, served, sent);
+    const name = path.replace(/\.\d+(?=\.|$)/g, '');
+    const pairs = pairElements(name, stored, served, sent, context.isDeclared);
     return sent.map((element, at) => {
       const index = pairs.get(at);
       return index === undefined ? element
@@ -179,6 +194,18 @@ function withHiddenKeys(stored, served, sent, path, context) {
       withHiddenKeys(value, served[name], sent?.[name], `${path}.${name}`, context)
     )), _.isUndefined),
   };
+}
+
+// Whether the schema given to the interface declares a path, places in lists left out.
+function declaredIn(model) {
+  const paths = new Set();
+  const add = (fields, prefix) => fields?.forEach(({ field, type }) => {
+    const path = `${prefix}${Flattener.unflattenFieldName(field)}`;
+    paths.add(path);
+    add((Array.isArray(type) ? type[0] : type)?.fields, `${path}.`);
+  });
+  add(Interface.Schemas.schemas[utils.getModelName(model)]?.fields, '');
+  return (path) => paths.has(path);
 }
 
 // A record as stored and as served. Read as the scope of a save is, without the hooks of `find`,
@@ -212,6 +239,7 @@ export async function keepHiddenKeys(model, recordId, changes, user, timezone) {
     isOwnField: (path) => ownFields.has(path),
     isSavedAlone: (path) => flattened.some((field) => `${field}.`.startsWith(`${path}.`)),
     kindsAt: (path) => kindsAt(model, path),
+    isDeclared: declaredIn(model),
   };
   return {
     ...changes,
@@ -230,6 +258,7 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
     isOwnField: () => false,
     isSavedAlone: () => false,
     kindsAt: (place) => kindsAt(model, place),
+    isDeclared: declaredIn(model),
   };
   const kept = withHiddenKeys(element, valueAt(served, path), changes, path, context);
   return _.pick(kept, Object.keys(changes));
