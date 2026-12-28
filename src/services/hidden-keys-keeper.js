@@ -1,4 +1,5 @@
 import _ from 'lodash';
+import { set } from 'lodash/fp';
 import Interface from 'forest-express';
 import createError from 'http-errors';
 import Flattener from './flattener';
@@ -8,7 +9,7 @@ import {
   kindsAt, referencesBeneath, typesAt, typesBeneath,
 } from '../utils/held-references';
 import { valueAt } from '../utils/mongoose-document';
-import { isDuplicateKey, isRefusedSave } from './errors';
+import { isDatabaseError, isDuplicateKey, isRefusedSave } from './errors';
 
 /*
  * An embedded object or a list is saved whole, as it was served. The keys it holds that the user
@@ -148,9 +149,52 @@ function pairByContent(name, stored, served, sent, declared) {
   return pairs;
 }
 
+/*
+ * Likewise for a list custom code read as stored, which sends back the keys the user may not see:
+ * nothing is refused, as an element holding its key needs none put back. One left without its key
+ * is paired when its content or its place tells which it was.
+ */
+function pairAsStored(stored, served, sent, shown) {
+  const textsOf = (elements) => elements
+    .map((element) => JSON.stringify(comparable(element, [WHOLE])));
+  const placesByText = (texts) => _.groupBy([...texts.keys()], (index) => texts[index]);
+  const free = new Set(stored.keys());
+  const storedByText = placesByText(textsOf(stored));
+  const changed = textsOf(sent).flatMap((text, at) => {
+    const same = storedByText[text]?.shift();
+    free.delete(same);
+    return same === undefined ? [at] : [];
+  });
+
+  const servedTexts = textsOf(served);
+  const shownTexts = textsOf(shown);
+  const freeByText = _.groupBy([...free], (index) => servedTexts[index]);
+  const isSole = changed.length === 1 && free.size === 1;
+  const pairs = new Map();
+  changed.forEach((at) => {
+    const alike = (freeByText[shownTexts[at]] ?? []).filter((index) => free.has(index));
+    const candidates = [
+      ...(alike.length === 1 ? alike : []),
+      ...(isSole ? free : []),
+      ...(stored.length === sent.length ? [at] : []),
+    ];
+    const index = candidates.find((one) => free.has(one));
+    if (index === undefined) return;
+    pairs.set(at, index);
+    free.delete(index);
+  });
+  return pairs;
+}
+
 // Which served element each element sent back is. One served that none matches was removed.
-function pairElements(name, stored, served, sent, declared) {
-  if (!sent.some(hasId)) return pairByContent(name, stored, served, sent, declared);
+function pairElements(name, stored, served, sent, { declared, shownOf }) {
+  const pairWithoutIds = (...lists) => {
+    const shown = lists[2].map((element) => shownOf.get(element) ?? element);
+    return _.isEqual(lists[2], shown)
+      ? pairByContent(name, ...lists, name.split('.').reduce(childOf, declared))
+      : pairAsStored(...lists, shown);
+  };
+  if (!sent.some(hasId)) return pairWithoutIds(stored, served, sent);
 
   // Written as JSON sends them back, an id being an object or a date at times.
   const placesById = (elements) => _.groupBy([...elements.keys()], (place) => (
@@ -165,7 +209,7 @@ function pairElements(name, stored, served, sent, declared) {
       return;
     }
     // Those stored without an id come back without one, as new ones do.
-    pairByContent(name, _.at(stored, from), _.at(served, from), _.at(sent, to), declared)
+    pairWithoutIds(_.at(stored, from), _.at(served, from), _.at(sent, to))
       .forEach((index, at) => pairs.set(to[at], from[index]));
   });
   return pairs;
@@ -193,6 +237,7 @@ function withHiddenListKeys(stored, served, sent) {
  * @param {(path: string) => boolean} context.isSavedAlone whether a path left out is left as stored
  * @param {(path: string) => object[]} context.kindsAt how an object tells its kind
  * @param {object} context.declared the fields the interface knows
+ * @param {WeakMap} context.shownOf the objects sent with keys the user may not see, without them
  */
 function withHiddenKeys(stored, served, sent, path, context) {
   if (_.isEqual(stored, served) || context.isOwnField(path)) return sent;
@@ -207,9 +252,7 @@ function withHiddenKeys(stored, served, sent, path, context) {
     if (sent === undefined) return stored;
     if (!Array.isArray(sent)) return sent;
     const name = path.replace(/\.\d+(?=\.|$)/g, '');
-    const pairs = pairElements(
-      name, stored, served, sent, name.split('.').reduce(childOf, context.declared),
-    );
+    const pairs = pairElements(name, stored, served, sent, context);
     return sent.map((element, at) => {
       const index = pairs.get(at);
       return index === undefined ? element
@@ -259,8 +302,36 @@ async function readRecord(model, recordId, user, timezone) {
   return { stored, served };
 }
 
-/** The changes to save on a record, with the keys the user may not see put back in them. */
-export async function keepHiddenKeys(model, recordId, changes, user, timezone) {
+// The objects of a value, each with its copy without the keys the user may not see.
+function addShown(value, shown, shownOf) {
+  if (value === shown || !_.isObject(shown)) return shownOf;
+  if (Array.isArray(value)) {
+    // Only a list of keys is copied shorter.
+    if (value.length === shown.length) {
+      value.forEach((held, index) => addShown(held, shown[index], shownOf));
+    }
+  } else if (_.isPlainObject(value)) {
+    shownOf.set(value, shown);
+    Object.keys(value).forEach((name) => addShown(value[name], shown[name], shownOf));
+  }
+  return shownOf;
+}
+
+const contextOf = (model) => ({
+  isOwnField: () => false,
+  isSavedAlone: () => false,
+  kindsAt: (path) => kindsAt(model, path),
+  declared: declaredIn(model),
+  shownOf: new WeakMap(),
+});
+
+/**
+ * The changes to save on a record, with the keys the user may not see put back in them.
+ * @param {boolean} [options.isReadAsStored] whether the caller reads records with these keys
+ */
+export async function keepHiddenKeys(
+  model, recordId, changes, user, timezone, { isReadAsStored = false } = {},
+) {
   const names = Object.keys(changes).filter((name) => changes[name] !== undefined
     && [...typesAt(model, name), ...typesBeneath(model, name)]
       .some((type) => referencesBeneath(type).length));
@@ -276,11 +347,14 @@ export async function keepHiddenKeys(model, recordId, changes, user, timezone) {
   if (!stored) return changes;
 
   const flattened = Flattener.getFlattenedFieldsName(fields).map(Flattener.unflattenFieldName);
+  const sentRecord = { ...stored, ..._.pick(changes, saved) };
+  const [shownRecord] = isReadAsStored
+    ? await redactCopies(model, [sentRecord], user, { timezone }) : [sentRecord];
   const context = {
+    ...contextOf(model),
     isOwnField: (path) => ownFields.has(path),
     isSavedAlone: (path) => flattened.some((field) => `${field}.`.startsWith(`${path}.`)),
-    kindsAt: (path) => kindsAt(model, path),
-    declared: declaredIn(model),
+    shownOf: addShown(sentRecord, shownRecord, new WeakMap()),
   };
   return {
     ...changes,
@@ -295,14 +369,43 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
   const element = stored && valueAt(stored, path);
   if (!_.isPlainObject(element)) return changes;
 
-  const context = {
-    isOwnField: () => false,
-    isSavedAlone: () => false,
-    kindsAt: (place) => kindsAt(model, place),
-    declared: declaredIn(model),
-  };
-  const kept = withHiddenKeys(element, valueAt(served, path), changes, path, context);
+  const kept = withHiddenKeys(element, valueAt(served, path), changes, path, contextOf(model));
   return _.pick(kept, Object.keys(changes));
+}
+
+/**
+ * The update to run, where an object holding keys the user may not see and given another kind is
+ * saved whole: what only its former kind declares would otherwise stay stored.
+ */
+export async function replaceChangedKinds(model, recordId, update, user, timezone) {
+  const places = _.uniq(Object.keys(update).map((name) => name.split('.').slice(0, -1).join('.')))
+    .map((place) => ({
+      place,
+      kindFields: place ? kindsAt(model, place).map(({ kindField }) => kindField)
+        .filter((kindField) => update[`${place}.${kindField}`] !== undefined) : [],
+    }))
+    .filter(({ kindFields }) => kindFields.length);
+  if (!places.length) return update;
+
+  const { stored, served } = await readRecord(model, recordId, user, timezone);
+  if (!stored) return update;
+
+  // An object comes before those it holds.
+  return _.sortBy(places, ({ place }) => place.length).reduce((changes, { place, kindFields }) => {
+    const [held, shown] = [stored, served].map((record) => valueAt(record, place));
+    const isWithin = (name) => name.startsWith(`${place}.`);
+    const isSameKind = () => kindFields.every((kindField) => (
+      _.isEqual(update[`${place}.${kindField}`] ?? null, held[kindField] ?? null)));
+    if (!Object.keys(changes).some(isWithin) || !_.isPlainObject(held)
+      || _.isEqual(held, shown) || isSameKind()) return changes;
+
+    const sent = Object.entries(changes).filter(([name]) => isWithin(name))
+      .reduce((whole, [name, value]) => set(name.slice(place.length + 1), value, whole), shown);
+    return {
+      ..._.pickBy(changes, (_value, name) => !isWithin(name)),
+      [place]: withHiddenKeys(held, shown, sent, place, contextOf(model)),
+    };
+  }, update);
 }
 
 /**
@@ -313,7 +416,14 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
 export async function withoutHiddenKeys(error, sent, saved, {
   model, recordId, user, timezone, elementPath,
 }) {
-  if (!isRefusedSave(error)) return error;
+  if (!isRefusedSave(error)) {
+    if (!isDatabaseError(error)) return error;
+    const record = await readRecord(model, recordId, user, timezone).catch(() => null);
+    if (record && _.isEqual(record.stored, record.served)) return error;
+    // MongoDB writes out what is stored beside the place it cannot update.
+    Interface.logger.error(`Cannot update the ${utils.getModelName(model)} #${recordId}: ${error}`);
+    return Object.assign(new Error('The changes could not be saved.'), { name: error.name, ..._.pick(error, ['code']) });
+  }
 
   const refusedPaths = error.path ? [error.path]
     : Object.keys(error.errors ?? error.keyPattern ?? {});

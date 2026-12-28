@@ -1,4 +1,7 @@
-const { keepHiddenElementKeys, withoutHiddenKeys } = require('./hidden-keys-keeper');
+const _ = require('lodash');
+const {
+  keepHiddenElementKeys, replaceChangedKinds, withoutHiddenKeys,
+} = require('./hidden-keys-keeper');
 
 class EmbeddedDocumentUpdater {
   constructor(model, params, association, record, user) {
@@ -21,16 +24,16 @@ class EmbeddedDocumentUpdater {
       this._model, recordId, path, this._record, this._user, this._params.timezone,
     ) : this._record;
 
-    const update = Object.keys(changes).reduce((acc, value) => {
-      acc.$set[`${path}.${value}`] = changes[value];
-      return acc;
-    }, { $set: {} });
+    const placed = _.mapKeys(changes, (_value, name) => `${path}.${name}`);
+    const update = this._user ? await replaceChangedKinds(
+      this._model, recordId, placed, this._user, this._params.timezone,
+    ) : placed;
 
     try {
-      return await this._model.findByIdAndUpdate(recordId, update);
+      return await this._model.findByIdAndUpdate(recordId, { $set: update });
     } catch (error) {
       if (!this._user) throw error;
-      throw await withoutHiddenKeys(error, this._record, changes, {
+      throw await withoutHiddenKeys(error, this._record, update === placed ? changes : update, {
         model: this._model,
         recordId,
         user: this._user,

@@ -16,8 +16,8 @@ export function referencesOf(type) {
 
 const kindsOf = (schema) => Object.values(schema.discriminators ?? {});
 
-// The schemas of the objects a path embeds, one by kind of object it accepts.
-const embeddedSchemas = ({ schema }) => (schema ? [schema, ...kindsOf(schema)] : []);
+// The schemas of the objects a path embeds, or of the records of a model, one by kind of object.
+export const embeddedSchemas = ({ schema }) => (schema ? [schema, ...kindsOf(schema)] : []);
 
 // The schemas describing one object: that of its own kind, or all when its kind is unknown.
 function schemasOf(schema, object) {
@@ -67,11 +67,12 @@ function typesIn(schema, path) {
 }
 
 /** The mongoose types of a path of the model: several when it depends on the kind of object. */
-export const typesAt = (model, path) => _.uniq(typesIn(model.schema, path));
+export const typesAt = (model, path) => _.uniq(embeddedSchemas(model)
+  .flatMap((schema) => typesIn(schema, path)));
 
 /** The mongoose types beneath a path of the model that is a nested object. */
-export const typesBeneath = (model, path) => _.uniq(typesBeneathIn(model.schema, path)
-  .map(([, type]) => type));
+export const typesBeneath = (model, path) => _.uniq(embeddedSchemas(model)
+  .flatMap((schema) => typesBeneathIn(schema, path)).map(([, type]) => type));
 
 // The schemas of the object held at the end of names, places in lists and names in maps included.
 function schemasAt(type, names) {
@@ -87,13 +88,14 @@ function schemasAt(type, names) {
 }
 
 // Whether two types hold the same references at the same places.
-function holdAlike(type, other, seen = new Set()) {
+function holdAlike(type, other, seen = new Map()) {
   if (!type || !other) return type === other;
   if (type.instance !== other.instance || !_.isEqual(referencesOf(type), referencesOf(other))) {
     return false;
   }
-  if (type === other || seen.has(type)) return true;
-  seen.add(type);
+  // One type may be compared with several others.
+  if (type === other || seen.get(type)?.has(other)) return true;
+  seen.set(type, new Set(seen.get(type)).add(other));
   const [schemas, others] = [type, other].map(embeddedSchemas);
   return schemas.length === others.length
     && schemas.every(({ paths }, index) => {
@@ -217,7 +219,7 @@ export const referencesInValue = (model, schema, path, name, holder) => placesOf
   (add) => {
     if (isInId(path)) return;
     typesAt(model, path).forEach((type) => findAt(type, name, holder, add));
-    typesBeneathIn(model.schema, path)
+    embeddedSchemas(model).flatMap((kind) => typesBeneathIn(kind, path))
       .filter(([rest]) => !isMapElement(rest))
       .forEach(([rest, type]) => findAt(type, `${name}${rest}`, holder, add));
   },

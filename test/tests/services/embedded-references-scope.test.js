@@ -21,6 +21,7 @@ describe('service > scope of the references held by nested objects and several k
   let Client;
   let Order;
   let Flat;
+  let Base;
   let scopes;
   let hookError;
   let isLeftOutByHook;
@@ -88,6 +89,8 @@ describe('service > scope of the references held by nested objects and several k
       Bare: {},
     }).forEach(([kind, fields]) => Client.schema.path('notes').discriminator(kind, new Schema(fields, withoutId)));
     const events = Client.schema.path('events');
+    const [part, samePart, otherPart] = [ref, ref, String].map((owner) => (
+      new Schema({ inner: new Schema({ owner }, withoutId) }, withoutId)));
     Object.entries({
       Tagged: { target: { type: String, ref: 'ErTag' } },
       Scored: { score: { type: Number, ref: 'ErNumber' }, mix: { type: Number, ref: 'ErNumber' } },
@@ -109,6 +112,8 @@ describe('service > scope of the references held by nested objects and several k
       Noted: { tie: String },
       Dated: { tie: Date },
       Checked: { tie: Boolean },
+      Packed: { pack: new Schema({ first: part, second: part }, withoutId) },
+      Repacked: { pack: new Schema({ first: samePart, second: otherPart }, withoutId) },
     }).forEach(([kind, fields]) => events.discriminator(kind, new Schema(fields, withoutId)));
     mongoose.model('ErCode', new Schema({ _id: String, open: Boolean }), 'er_codes');
     mongoose.model('ErTag', new Schema({ _id: String }), 'er_tags');
@@ -122,13 +127,22 @@ describe('service > scope of the references held by nested objects and several k
     mongoose.model('ErSeat', new Schema({ _id: { client: ref, rank: Number } }), 'er_seats');
     Flat = mongoose.model('ErFlat', new Schema({
       details: { pals: [ref], note: String },
+      info: new Schema({ text: String }, { _id: false, discriminatorKey: 'kind' }),
     }), 'er_flats');
+    Flat.schema.path('info').discriminator('Linked', new Schema({ on: ref }, withoutId));
+    Flat.schema.path('info').discriminator('Bare', new Schema({}, withoutId));
+    Base = mongoose.model('ErBase', new Schema({
+      word: String, tag: 'ObjectId', title: String, meta: { owner: 'ObjectId', note: String },
+    }), 'er_bases');
+    Base.discriminator('ErCar', new Schema({
+      word: code, tag: ref, title: ref, meta: { owner: ref, note: String },
+    }));
 
     const options = { Mongoose: mongoose, connections: { mongoose } };
     const schemas = await Promise.all(Object.values(mongoose.models)
       .map((model) => getSchema(model, options)));
     Interface.Schemas = { schemas: Object.fromEntries(schemas.map((one) => [one.name, one])) };
-    new Flattener(Interface.Schemas.schemas.ErFlat, ['details'], Flat, options).flattenFields();
+    new Flattener(Interface.Schemas.schemas.ErFlat, ['details', 'info'], Flat, options).flattenFields();
   });
 
   // eslint-disable-next-line jest/no-hooks
@@ -848,6 +862,201 @@ describe('service > scope of the references held by nested objects and several k
     hookError = new Error('Locked by accounting');
 
     expect(await refusal({ friends: [CAROL] })).toBe('Error: Locked by accounting');
+  });
+
+  describe('when custom code saves what it read as stored', () => {
+    const saveAsCustom = (values) => new ResourceUpdater(
+      Client, { timezone, recordId: ALICE }, values, user, { redactRelatedRecords: false },
+    ).perform();
+    const steps = [{ label: 'a', owner: BOB }, { label: 'b', owner: EVE }, { label: 'c', owner: CAROL }, { label: 'd' }];
+    const [a, b, c, d] = steps;
+
+    it.each([
+      ['unchanged', steps, steps],
+      ['all edited', steps.map((step) => ({ ...step, group: 'x' })), steps.map((step) => ({ ...step, group: 'x' }))],
+      ['one removed and another edited', [{ ...b, label: 'x' }, c, d], [{ ...b, label: 'x' }, c, d]],
+      ['reordered', [d, c, b, a], [d, c, b, a]],
+      ['one added', [{ label: 'new' }, ...steps], [{ label: 'new' }, ...steps]],
+      ['one key left empty', [{ ...a, owner: null }, b, c, d], steps],
+      ['one key left empty in an edited row', [{ label: 'x', owner: null }, b, c, d], [{ ...a, label: 'x' }, b, c, d]],
+    ])('saves a list without ids %s', async (_name, sent, expected) => {
+      expect.assertions(1);
+      await setAlice({ steps });
+
+      await saveAsCustom({ steps: sent });
+
+      expect(await storedAt('steps')).toStrictEqual(expected);
+    });
+
+    it('keeps the keys of two rows that look alike with their row', async () => {
+      expect.assertions(1);
+      await setAlice({ steps: [{ label: 'a', owner: BOB }, { label: 'a', owner: EVE }, { label: 'a' }] });
+
+      await saveAsCustom({ steps: [{ label: 'a' }, { label: 'a', owner: EVE }] });
+
+      expect(await storedAt('steps')).toStrictEqual([{ label: 'a' }, { label: 'a', owner: EVE }]);
+    });
+
+    it('gives a key back to one row only', async () => {
+      expect.assertions(1);
+      await setAlice({ steps });
+
+      await saveAsCustom({ steps: [{ label: 'a' }, { label: 'a' }, b, c, d] });
+
+      expect(await storedAt('steps')).toStrictEqual([a, { label: 'a' }, b, c, d]);
+    });
+
+    it('still refuses an unclear save of what the interface sent', async () => {
+      expect.assertions(2);
+      await setAlice({ steps });
+
+      await expect(saveAsCustom({ steps: [{ label: 'x', owner: null }, { label: 'y', owner: null }, c, d] }))
+        .rejects.toThrow('too many at once');
+      expect(await storedAt('steps')).toStrictEqual(steps);
+    });
+  });
+
+  describe('when an object is given another kind alone', () => {
+    const saveNote = (values) => new EmbeddedDocumentUpdater(
+      Client, { recordId: ALICE, recordIndex: '0', timezone }, 'notes', values, user,
+    ).perform();
+
+    it.each([
+      ['from its own page', () => saveNote({ kind: 'Bare' })],
+      ['from the record', () => save({ 'notes.0.kind': 'Bare' })],
+    ])('drops what only its former kind declares when saved %s', async (_name, change) => {
+      expect.assertions(1);
+      await setAlice({ notes: [{ kind: 'Linked', on: BOB, about: BOB }, { kind: 'Linked', on: EVE }] });
+
+      await change();
+
+      expect((await Client.collection.findOne({ name: 'Alice' })).notes)
+        .toStrictEqual([{ kind: 'Bare', on: null, about: null }, { kind: 'Linked', on: EVE }]);
+    });
+
+    it('drops it from a flattened object', async () => {
+      expect.assertions(1);
+      await Flat.create({ _id: LINE, info: { kind: 'Linked', on: BOB, text: 't' } });
+
+      await new ResourceUpdater(Flat, { timezone, recordId: LINE }, { info: { kind: 'Bare' } }, user).perform();
+
+      expect((await Flat.collection.findOne({})).info).toStrictEqual({ kind: 'Bare', text: 't' });
+    });
+
+    it('saves the other changes sent with it', async () => {
+      expect.assertions(1);
+      await setAlice({
+        events: [{
+          kind: 'Owned', label: 'a', target: BOB, by: EVE,
+        }],
+      });
+
+      await save({ 'events.0.kind': 'Tied', 'events.0.label': 'b', name: 'Alicia' });
+
+      expect(await storedAt('events')).toStrictEqual([{ kind: 'Tied', label: 'b', by: EVE }]);
+    });
+
+    it('drops a key that one of several alike places of the other kind reads as a text', async () => {
+      expect.assertions(1);
+      const pack = { first: { inner: { owner: CAROL } }, second: { inner: { owner: BOB } } };
+      await setAlice({ events: [{ kind: 'Packed', pack }] });
+
+      await save({ events: [{ kind: 'Repacked' }] });
+
+      expect(await storedAt('events')).toStrictEqual([{ kind: 'Repacked' }]);
+    });
+  });
+
+  it('answers without its values an error of the database', async () => {
+    expect.assertions(4);
+    const logger = jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
+    await setAlice({ lines: [{ owner: BOB }] });
+
+    expect(await refusal({ 'lines.quantity': 5 })).toBe('MongoServerError: The changes could not be saved.');
+    expect(logger).toHaveBeenCalledWith(expect.stringContaining('Cannot create field'));
+
+    await setAlice({ lines: [{ owner: CAROL }] });
+
+    expect(await refusal({ 'lines.quantity': 5 })).toContain('Cannot create field');
+
+    hookError = Object.assign(new Error('down'), { name: 'MongoNetworkError' });
+
+    expect(await refusal({ 'lines.quantity': 5 })).toBe('MongoNetworkError: down');
+  });
+
+  it('names no field when a duplicate key error names none', async () => {
+    expect.assertions(1);
+    await setAlice({ 'meta.owner': BOB });
+    hookError = Object.assign(new Error('dup key: { x }'), { name: 'MongoServerError', code: 11000 });
+
+    expect(await refusal({ name: 'Bob' })).toBe('MongoServerError: A value is not valid.');
+  });
+
+  it('saves an element as sent, and throws the error as it is, without a user', async () => {
+    expect.assertions(2);
+    await setAlice({ lines: [{ owner: BOB, quantity: 1 }] });
+    const update = (line) => new EmbeddedDocumentUpdater(
+      Client, { recordId: ALICE, recordIndex: '0' }, 'lines', line,
+    ).perform();
+
+    await update({ owner: null, quantity: 2 });
+
+    expect(await storedAt('lines')).toMatchObject([{ owner: null, quantity: 2 }]);
+    await expect(update({ quantity: 'many' })).rejects.toThrow('Cast to Number failed for value "many"');
+  });
+
+  describe('when a kind of the records declares references of its own', () => {
+    const read = (params) => new ResourcesGetter(Base, null, { timezone, ...params }, user).count();
+    const countCars = (field, operator, value) => read({
+      filters: JSON.stringify({ field, operator, value }),
+    });
+
+    // eslint-disable-next-line jest/no-hooks
+    beforeEach(() => mongoose.model('ErCar').create({
+      _id: LINE, word: 'abc', tag: BOB, meta: { owner: BOB, note: 'n' },
+    }));
+
+    it('keeps the keys of an object saved from the base collection', async () => {
+      expect.assertions(1);
+
+      await new ResourceUpdater(Base, { timezone, recordId: LINE }, { word: null, tag: null, meta: { owner: null, note: 'z' } }, user).perform();
+
+      expect(json(await Base.findById(LINE).lean())).toMatchObject({ word: 'abc', tag: BOB, meta: { owner: BOB, note: 'z' } });
+    });
+
+    it('filters on the keys the user may see and on plain values', async () => {
+      expect.assertions(7);
+      expect(await countCars('meta:owner', 'equal', BOB)).toBe(0);
+      expect(await countCars('tag', 'equal', BOB)).toBe(0);
+      expect(await countCars('word', 'equal', 'abc')).toBe(0);
+      expect(await countCars('word', 'contains', 'ab')).toBe(0);
+
+      await Base.create({ word: 'plain', tag: DAVE });
+
+      expect(await countCars('word', 'equal', 'plain')).toBe(1);
+      expect(await countCars('tag', 'equal', DAVE)).toBe(1);
+
+      scopes = {};
+
+      expect(await countCars('tag', 'equal', BOB)).toBe(1);
+    });
+
+    it('searches the texts of a field that a kind stores as another type', async () => {
+      expect.assertions(1);
+      await Base.create({ title: 'plain' });
+
+      expect(await read({ search: 'plain' })).toBe(1);
+    });
+
+    it('does not search on them', async () => {
+      expect.assertions(3);
+      expect(await read({ search: 'abc' })).toBe(0);
+      expect(await read({ search: BOB, searchExtended: '1' })).toBe(0);
+
+      scopes = {};
+
+      expect(await read({ search: BOB })).toBe(1);
+    });
   });
 
   describe('when filtering', () => {

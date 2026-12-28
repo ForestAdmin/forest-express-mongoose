@@ -3,7 +3,7 @@ const Interface = require('forest-express');
 const utils = require('../utils/schema');
 const Flattener = require('./flattener');
 const FiltersParser = require('./filters-parser');
-const { referencesOf } = require('../utils/held-references');
+const { embeddedSchemas, referencesOf } = require('../utils/held-references');
 
 const { MATCHES_NOTHING } = FiltersParser;
 
@@ -24,15 +24,16 @@ function SearchBuilder(model, opts, params, searchFields, user) {
       ...schema.fields.map(({ field, reference }) => (
         [Flattener.unflattenFieldName(field), reference])),
       // Those of embedded objects, which are no field of their own.
-      ...Object.entries(model.schema.paths).flatMap(([path, type]) => [
-        ...referencesOf(type).map((reference) => [path, reference]),
-        // Some kinds of objects may declare as a reference what the others search as a value.
-        ...[type.schema, ...Object.values(type.schema?.discriminators ?? {})]
-          .flatMap((embedded) => Object.entries(embedded?.paths ?? {}))
-          .filter(([name, held]) => held.instance === (type.schema.path(name) ?? held).instance)
-          .flatMap(([name, held]) => (
-            referencesOf(held).map((reference) => [`${path}.${name}`, reference]))),
-      ]),
+      // Some kinds of records or objects may declare as a reference what others search as a value.
+      ...embeddedSchemas(model).flatMap(({ paths }) => Object.entries(paths))
+        .filter(([path, type]) => type.instance === (model.schema.path(path) ?? type).instance)
+        .flatMap(([path, type]) => [
+          ...referencesOf(type).map((reference) => [path, reference]),
+          ...embeddedSchemas(type).flatMap((embedded) => Object.entries(embedded.paths))
+            .filter(([name, held]) => held.instance === (type.schema.path(name) ?? held).instance)
+            .flatMap(([name, held]) => (
+              referencesOf(held).map((reference) => [`${path}.${name}`, reference]))),
+        ]),
     ].filter(([, reference]) => reference);
     const hiding = await Promise.all(_.uniq(references.map(([, reference]) => reference))
       .map(async (reference) => (
