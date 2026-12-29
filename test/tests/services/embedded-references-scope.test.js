@@ -371,15 +371,19 @@ describe('service > scope of the references held by nested objects and several k
       expect(await storedAt('events')).toStrictEqual(before);
     });
 
-    it('saves the other changes beside an unchanged list holding a value not valid any more', async () => {
-      expect.assertions(2);
-      const events = [{ kind: 'Scored', label: 'a', score: 'old' }, { kind: 'Tied', tie: BOB, label: 'b' }];
-      await Client.collection.updateOne({ name: 'Alice' }, { $set: { events } });
+    it('answers alike whatever key is sent beside a value not valid any more', async () => {
+      expect.assertions(3);
+      const sub = { extra: { code: 'abc' }, qty: 'old' };
+      await Client.collection.updateOne({ name: 'Alice' }, { $set: { sub } });
 
-      await save({ name: 'Alicia', events: [{ kind: 'Scored', label: 'a' }, { kind: 'Tied', label: 'b' }] });
+      const [one, other] = [
+        await refusal({ sub: { extra: { code: 'abc' }, qty: 'old' } }),
+        await refusal({ sub: { extra: { code: 'nope' }, qty: 'old' } }),
+      ];
 
-      expect(await storedAt('name')).toBe('Alicia');
-      expect((await storedAt('events'))[0]).toStrictEqual(events[0]);
+      expect(one).toContain('is not valid');
+      expect(one).toStrictEqual(other);
+      expect(await storedAt('sub')).toStrictEqual(sub);
     });
 
     it('saves a value of any type as sent beside a hidden key', async () => {

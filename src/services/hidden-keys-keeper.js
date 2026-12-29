@@ -269,10 +269,7 @@ export async function keepHiddenKeys(
     isSavedAlone: (path) => flattened.some((field) => `${field}.`.startsWith(`${path}.`)),
     isReadAsStored,
   };
-  const kept = withNamedKeys(stored, served, changes, saved, context);
-  // Left as stored, a value is not written again: one of its fields may not be valid any more.
-  return _.omitBy({ ...changes, ...kept }, (value, name) => (
-    saved.includes(name) && _.isEqual(value, valueAt(stored, name))));
+  return { ...changes, ...withNamedKeys(stored, served, changes, saved, context) };
 }
 
 /** Likewise for the changes to save on one element of a list, each attribute being saved alone. */
