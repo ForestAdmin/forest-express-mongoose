@@ -28,9 +28,9 @@ const unclearRows = (name) => createError(400, `Your changes to "${name}" were n
 const leftOutRows = (name) => createError(400, `Your changes to "${name}" were not saved, because its rows have no id to tell them `
   + 'apart, and some came back without data they hold. Reload the page, then change one row at a time.');
 
-const refusedKind = (path, kindField) => createError(400, `Your changes to "${withoutPlaces(path)}" were not saved, because it holds data you `
-  + `cannot see, which another "${kindField}" could lose. You can still edit its other fields. To change `
-  + `its "${kindField}", ask someone with more access.`);
+const refusedKind = (path, kindField) => createError(400, `Your changes to "${withoutPlaces(path)}" were not saved, because you changed `
+  + `"${kindField}" where it holds data you cannot see, which would be lost. Put "${kindField}" back to `
+  + 'what it was, or ask someone with more access.');
 
 // The places in a list of keys of those the user may not see, which it is served without.
 function hiddenPlaces(stored, served) {
@@ -97,21 +97,44 @@ function isAsServed(served, sent, fields) {
 const keysBeneath = ({ scopedKeys }, path) => [...scopedKeys]
   .filter((key) => key.startsWith(`${path}.`)).map((key) => key.slice(path.length + 1));
 
+const holdsKeysAlone = (stored, keys) => keys.length > 0 && _.isPlainObject(stored)
+  && !valuesIn(_.omit(asJson(stored), keys)).length;
+
 // Whether an object, or one of a list, comes back without the field at the end of names.
 function lacksField(value, [name, ...rest]) {
   if (Array.isArray(value)) return value.some((element) => lacksField(element, [name, ...rest]));
-  if (name === undefined || value === undefined) return value === undefined;
-  return _.isPlainObject(value) && lacksField(value[name], rest);
+  if (value === undefined) return true;
+  return name !== undefined && _.isPlainObject(value) && lacksField(value[name], rest);
 }
 
-// Whether a key of the elements stored is in none of those sent, one of which, changed, came back
-// without that field: it was not served then, or its element was removed.
-function hasLostKey(stored, sent, keys, fields) {
-  const changed = sent.filter((element) => !stored.some((one) => isAsServed(one, element, fields)));
+// Whether what is stored at the end of names may have come back without it. Of two lists, the
+// elements left as they were tell nothing, and the others are compared in turn.
+function mayLack(stored, sent, names, path, context) {
+  if (_.isNil(stored)) return false;
+  if (sent === undefined) return true;
+  const kindOf = (element) => JSON.stringify(_.at(element, context.kindFieldsAt(path))
+    .map((kind) => kind ?? null));
+  if (Array.isArray(stored) && Array.isArray(sent)) {
+    const fields = context.fieldsAt(withoutPlaces(path));
+    const isIn = (list) => (element) => list.some((one) => isAsServed(one, element, fields));
+    const [gone, changed] = [_.reject(stored, isIn(sent)), _.reject(sent, isIn(stored))];
+    return gone.length === changed.length
+      ? gone.some((element, rank) => mayLack(element, changed[rank], names, `${path}.0`, context))
+      : gone.length > 0 && changed.some((element) => lacksField(element, names));
+  }
+  // Another kind of object may not have the field.
+  return names.length > 0 && _.isPlainObject(stored) && _.isPlainObject(sent)
+    && kindOf(stored) === kindOf(sent)
+    && mayLack(stored[names[0]], sent[names[0]], names.slice(1), `${path}.${names[0]}`, context);
+}
+
+// Whether a key of the elements stored is in none of those sent, one of which came back without
+// it: it was not served then, or its element was removed. A single change always tells.
+function hasLostKey(stored, sent, keys, path, context) {
   const [countsStored, countsSent] = [stored, sent].map((list) => _.countBy(valuesIn(list)));
   return keys.some((key) => {
     const field = `.${key}`.replace(/\._id$/, '');
-    return changed.some((element) => lacksField(element, key.split('.')))
+    return mayLack(stored, sent, key.split('.'), path, context)
       && Object.keys(countsStored).some((value) => value.startsWith(`${field}: `)
         && countsStored[value] > (countsSent[value] ?? 0));
   });
@@ -140,6 +163,8 @@ function pairElements(path, stored, served, sent, context) {
     if (!hasIds || !id || servedById[id].length > 1) return true;
     // A copy of an element is another one.
     if (placeById.has(id)) pairs.set(placeById.get(id), index);
+    // An id that is a key itself may not have been served.
+    else if (context.scopedKeys.has(`${path}.${index}._id`)) return !sent.every(hasId);
     return false;
   });
   const hidden = unknown.flatMap((index) => hiddenValues(stored[index], served[index]));
@@ -147,17 +172,16 @@ function pairElements(path, stored, served, sent, context) {
   const sentLeft = _.at(sent, places);
   if (!hidden.length) {
     // Shown now, a key may have been left out when they were served.
-    const keys = _.uniq(unknown.flatMap((index) => keysBeneath(context, `${path}.${index}`)).map(withoutPlaces));
+    const keysAt = unknown.map((index) => keysBeneath(context, `${path}.${index}`));
+    const keys = _.uniq(keysAt.flat().map((key) => withoutPlaces(`.${key}`).slice(1)));
     if (!keys.length) return { pairs, unchanged };
     const storedLeft = _.at(stored, unknown);
-    const filled = sentLeft.map((element, rank) => (rank in unknown
-      // The two call each other: an element may be an object holding keys.
-      // eslint-disable-next-line no-use-before-define
-      ? withHiddenKeys(storedLeft[rank], storedLeft[rank], element, `${path}.${unknown[rank]}`, context)
-      : element));
-    if (isAsServed(asJson(storedLeft), asJson(filled), fieldsAt(name))) {
+    const [held, back] = [storedLeft, sentLeft].map(asJson);
+    const withoutLeftOut = held.map((element, rank) => (
+      _.omit(asJson(element), keysAt[rank].filter((key) => _.get(back[rank], key) === undefined))));
+    if (isAsServed(withoutLeftOut, back, fieldsAt(name))) {
       places.forEach((at, rank) => unchanged.set(at, storedLeft[rank]));
-    } else if (hasLostKey(asJson(storedLeft), asJson(sentLeft), keys, fieldsAt(name))) {
+    } else if (hasLostKey(held, back, keys, path, context)) {
       throw leftOutRows(name);
     }
     return { pairs, unchanged };
@@ -199,8 +223,10 @@ const otherKindIn = (stored, sent, path, { kindFieldsAt: fieldsAt }) => sent && 
 function withHiddenKeys(stored, served, given, path, context) {
   if (context.isOwnField(path)) return given;
   const isShown = _.isEqual(stored, served);
-  // A key left out of an object was not emptied, which null does: it may be shown since.
-  if (isShown && given === undefined && context.scopedKeys.has(path)) return stored;
+  // A key left out of an object was not emptied, which null does: it may be shown since. Mongoose
+  // leaves out an object holding nothing else too.
+  if (isShown && given === undefined && (context.scopedKeys.has(path)
+    || holdsKeysAlone(stored, keysBeneath(context, path)))) return stored;
   if (isShown && (_.isNil(given) || !keysBeneath(context, path).length)) return given;
   // Mongoose saves a single value as a list of it.
   const sent = Array.isArray(stored) && !_.isNil(given) ? _.castArray(given) : given;

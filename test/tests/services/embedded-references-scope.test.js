@@ -73,7 +73,10 @@ describe('service > scope of the references held by nested objects and several k
       spots: { type: Map, of: event },
       grid: [[ref]],
       aliases: [{ type: String, ref: 'ErClient' }],
-      groups: [new Schema({ pals: [ref] }, withoutId)],
+      groups: [new Schema({
+        pals: [ref],
+        rows: { type: [new Schema({ owner: ref, label: String }, withoutId)], default: undefined },
+      }, withoutId)],
       teams: { type: Map, of: [ref] },
       notes: [note],
       seats: [new Schema({
@@ -127,7 +130,7 @@ describe('service > scope of the references held by nested objects and several k
     mongoose.model('ErCode', new Schema({ _id: String, open: Boolean }), 'er_codes');
     mongoose.model('ErTag', new Schema({ _id: String }), 'er_tags');
     mongoose.model('ErNumber', new Schema({ _id: Number, open: Boolean }), 'er_numbers');
-    mongoose.model('ErMaker', new Schema({ open: Boolean }), 'er_makers');
+    mongoose.model('ErMaker', new Schema({ open: Boolean, boss: ref, meta: { boss: ref } }), 'er_makers');
     mongoose.model('ErRank', new Schema({ _id: Number }), 'er_ranks');
     mongoose.model('ErDay', new Schema({ _id: Date, open: Boolean }), 'er_days');
     mongoose.model('ErPair', new Schema({ _id: Schema.Types.Mixed, open: Boolean }), 'er_pairs');
@@ -597,7 +600,7 @@ describe('service > scope of the references held by nested objects and several k
         .toStrictEqual({ kind: 'Owned', label: 'b', target: BOB });
 
       await expect(saveIt({ kind: 'Tagged', label: 'c' })).rejects.toMatchObject({
-        status: 400, message: expect.stringContaining('its "kind"'),
+        status: 400, message: expect.stringContaining('you changed "kind"'),
       });
       expect(read(json(await Client.findById(ALICE).lean())))
         .toStrictEqual({ kind: 'Owned', label: 'b', target: BOB });
@@ -1052,6 +1055,22 @@ describe('service > scope of the references held by nested objects and several k
       expect(await countCars('made', 'equal', EVE)).toBe(0);
     });
 
+    it('hides the keys held by a related record of the collection that a kind declares', async () => {
+      expect.assertions(2);
+      scopes = { ErMaker: scopes.ErMaker, ErClient: scopes.ErClient };
+      Base.schema.path('made').options.ref = 'ErTag';
+      await mongoose.model('ErMaker').create({
+        _id: DAVE, open: true, boss: BOB, meta: { boss: BOB },
+      });
+      await mongoose.model('ErCar').updateOne({ _id: LINE }, { made: DAVE });
+      const car = await mongoose.model('ErCar').findById(LINE).populate('made');
+
+      const [copy] = await redactCopies(Base, [car], user, { timezone });
+
+      expect(json(copy.made)).toMatchObject({ _id: DAVE, open: true });
+      expect(JSON.stringify(copy)).not.toContain(BOB);
+    });
+
     it('serves the plain value that a record of no kind holds there', async () => {
       expect.assertions(1);
       const [{ _id }] = await Base.create([{ word: 'plain', tag: CAROL }]);
@@ -1481,6 +1500,52 @@ describe('service > scope of the references held by nested objects and several k
       await save({ steps: [steps[1], { label: 'n', owner: null }] });
 
       expect((await storedAt('steps')).map(({ label }) => label)).toStrictEqual(['b', 'n']);
+    });
+
+    it('keeps the key of an object left out whole, or that is the id of a row', async () => {
+      expect.assertions(3);
+      await setAlice({
+        sub: { extra: { owner: BOB }, qty: 1 },
+        members: [{ _id: BOB, role: 'a' }, { _id: CAROL, role: 'b' }],
+      });
+      await show();
+
+      await save({ sub: { qty: 2 }, members: [{ role: 'a' }, { _id: CAROL, role: 'b' }] });
+
+      expect(await storedAt('sub')).toStrictEqual({ extra: { owner: BOB }, qty: 2 });
+      expect((await storedAt('members')).map(({ _id }) => _id)).toStrictEqual([BOB, CAROL]);
+
+      await expect(save({ members: [{ role: 'z' }, { _id: CAROL, role: 'b' }] }))
+        .rejects.toMatchObject({ status: 400 });
+    });
+
+    it('refuses to lose the key of an edited row when another one is removed', async () => {
+      expect.assertions(2);
+      await setAlice({ steps: [{ label: 'a', owner: BOB }, { label: 'b' }] });
+      await show();
+
+      await expect(save({ steps: [{ label: 'z' }] })).rejects.toMatchObject({ status: 400 });
+
+      const rows = [{ label: 'a', owner: BOB }, { label: 'b' }];
+      await setAlice({ groups: [{ pals: [], rows }] });
+
+      await expect(save({ groups: [{ pals: [], rows: [{ label: 'z' }] }] }))
+        .rejects.toMatchObject({ status: 400 });
+    });
+
+    it.each([
+      ['a key replaced beside a row that has none', 'groups', [{ pals: [], rows: [{ owner: CAROL, label: 'a' }, { label: 'b' }] }], [{ pals: [], rows: [{ owner: DAVE, label: 'a' }, { label: 'b' }] }]],
+      ['a row removed beside one that has none', 'groups', [{ pals: [], rows: [{ owner: CAROL, label: 'a' }, { label: 'b' }] }], [{ pals: [], rows: [{ label: 'b' }] }]],
+      ['a whole row removed', 'groups', [{ pals: [], rows: [{ owner: CAROL }] }, { pals: [], rows: [{ label: 'b' }] }], [{ pals: [], rows: [{ label: 'b' }] }]],
+      ['another kind given', 'events', [{ kind: 'Owned', label: 'x', target: CAROL }], [{ kind: 'Noted', label: 'x' }]],
+      ['a row edited beside a key replaced', 'steps', [{ label: 'a', owner: CAROL }, { label: 'b' }], [{ label: 'a', owner: DAVE }, { label: 'z' }]],
+    ])('saves %s for a user who was served each key', async (_name, field, stored, sent) => {
+      expect.assertions(1);
+      await setAlice({ [field]: stored });
+
+      await save({ [field]: sent });
+
+      expect(await storedAt(field)).toStrictEqual(sent);
     });
 
     it('saves the rows without ids of a user who was served each key', async () => {

@@ -174,6 +174,10 @@ function keyOf(value, model, referencedKey, objectKeys) {
   return storedKey(valuesOf(value)[referencedKey], model, referencedKey);
 }
 
+// The model of a related record: several may be declared there, and a document knows its own.
+const modelOf = (record, model) => (record.$__ && record.constructor.collection?.name
+  && record.constructor.collection.name !== model.collection.name ? record.constructor : model);
+
 const schemaOfModel = (model) => Interface.Schemas.schemas[utils.getModelName(model)];
 
 /**
@@ -248,9 +252,14 @@ async function redactLoadedRecords(
     const joined = loaded.filter((value) => isRelatedRecord(value) && !isHidden(value, false)
       && !isObjectKey(value, referencedKey, objectKeys));
     if (!joined.length || !relatedModel) return;
-    await redactLoadedRecords(
-      relatedModel, joined, user, timezone, { depth: depth - 1, hide, seen },
-    );
+    const byModel = new Map();
+    joined.forEach((value) => {
+      const own = modelOf(value, relatedModel);
+      byModel.set(own, [...(byModel.get(own) ?? []), value]);
+    });
+    await Promise.all([...byModel].map(([own, values]) => redactLoadedRecords(
+      own, values, user, timezone, { depth: depth - 1, hide, seen },
+    )));
   }));
   hiddenAt.forEach((paths, record) => paths.forEach(({
     isList, isDeclared, values, indexes,
@@ -388,7 +397,7 @@ function holdsHidden(model, record, hidden, seen = new Set()) {
   return relatedRecordsOf(model, record, hidden)
     .some(({ values, relatedModel }) => values
       .some((related) => isRelatedRecord(related)
-        && holdsHidden(relatedModel, related, hidden, seen)));
+        && holdsHidden(modelOf(related, relatedModel), related, hidden, seen)));
 }
 
 /**
@@ -421,12 +430,12 @@ function copyWithoutHidden(model, record, hidden, copies = new Map(), source = r
     path, isList, values, relatedModel,
   }) => {
     const isToCopy = (related) => isRelatedRecord(related)
-      && holdsHidden(relatedModel, related, hidden);
+      && holdsHidden(modelOf(related, relatedModel), related, hidden);
     if (!values.some(isToCopy)) return;
 
     const held = [valueAt(copy, path)].flatMap((value) => (isList ? Array.from(value) : [value]));
     const written = values.map((related, index) => (isToCopy(related)
-      ? copyWithoutHidden(relatedModel, related, hidden, copies, held[index])
+      ? copyWithoutHidden(modelOf(related, relatedModel), related, hidden, copies, held[index])
       : held[index]));
     writeOnCopy(copy, path, isList ? written : written[0]);
   });
