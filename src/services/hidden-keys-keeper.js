@@ -5,7 +5,7 @@ import Flattener from './flattener';
 import { redactCopies, scopedKeyPaths } from './related-record-scopes';
 import utils from '../utils/schema';
 import {
-  kindFieldsAt, referencesBeneath, typesAt, typesBeneath,
+  kindFieldsAt, referencesBeneath, referencesWithin, typesAt, typesBeneath,
 } from '../utils/held-references';
 import { valueAt } from '../utils/mongoose-document';
 import { isDatabaseError, isDuplicateKey, isRefusedSave } from './errors';
@@ -276,8 +276,12 @@ const contextOf = async (model, stored, user, timezone) => ({
   isOwnField: () => false,
   isSavedAlone: () => false,
   kindFieldsAt: (path) => kindFieldsAt(model, path),
-  isMapEntry: (path) => typesAt(model, withoutPlaces(path.split('.').slice(0, -1).join('.')))
-    .some(({ instance }) => instance === 'Map'),
+  isMapEntry: (path) => {
+    // A map may have a number as a name, which is no place in a list.
+    const holder = path.split('.').slice(0, -1).filter((_name, index, names) => (
+      !index || !Array.isArray(valueAt(stored, names.slice(0, index).join('.')))));
+    return typesAt(model, holder.join('.')).some(({ instance }) => instance === 'Map');
+  },
   scopedKeys: new Set(await scopedKeyPaths(model, stored, user, timezone)),
   fieldsAt: (path) => declaredFieldsAt(model, path),
   isReadAsStored: false,
@@ -294,9 +298,11 @@ export async function keepHiddenKeys(
   const names = Object.keys(changes).filter((name) => {
     const path = withoutPlaces(name);
     const [field, ...holder] = name.split('.').reverse();
+    const types = [...typesAt(model, path), ...typesBeneath(model, path)];
     return changes[name] !== undefined
-      && ([...typesAt(model, path), ...typesBeneath(model, path)]
-        .some((type) => referencesBeneath(type).length)
+      && (types.some((type) => referencesBeneath(type).length)
+        // No type is found through a list of lists.
+        || (!types.length && referencesWithin(model, path.split('.')[0]).length > 0)
         || (holder.length > 0 && kindFieldsAt(model, holder.reverse().join('.')).includes(field)));
   });
   const fields = Interface.Schemas.schemas[utils.getModelName(model)]?.fields ?? [];
@@ -326,9 +332,13 @@ export async function keepHiddenKeys(
 export async function keepHiddenElementKeys(model, recordId, path, changes, user, timezone) {
   const { stored, served } = await readRecord(model, recordId, user, timezone);
   const element = stored && valueAt(stored, path);
-  if (!_.isPlainObject(element)) return changes;
+  const servedElement = stored && valueAt(served, path);
+  if (!_.isPlainObject(element)) {
+    // The places of a list held by another one are not told apart.
+    if (!_.isEqual(element, servedElement)) throw unclearRows(withoutPlaces(path));
+    return changes;
+  }
 
-  const servedElement = valueAt(served, path);
   const context = await contextOf(model, stored, user, timezone);
   const [paths, names] = _.partition(Object.keys(changes), (name) => name.includes('.'));
   const kept = withHiddenKeys(element, servedElement, _.pick(changes, names), path, context);
@@ -377,7 +387,8 @@ export async function withoutHiddenKeys(error, sent, saved, {
   const isWithin = (path) => hiding.length > 0 && !isDuplicateKey(error) && (!_.has(sent, path)
     || hiding.some((name) => hasField(asJson(sent[name]), path.split('.')[0])));
   const mayTell = (path) => (Array.isArray(_.get(sent, path)) && isHiding(path)) || isWithin(path);
-  if (_.isEqual(sent, saved)) {
+  // Nor does what is written of another field of the same element.
+  if (_.isEqual(sent, saved) && !(elementPath && hiding.length)) {
     if (isDuplicateKey(error)) {
       const others = refusedPaths.filter((path) => elementPath || !_.has(sent, path));
       if (refusedPaths.length && !others.length && !refusedPaths.some(mayTell)) return error;

@@ -39,7 +39,10 @@ class ResourceUpdater {
 
     const query = this._model.findByIdAndUpdate(
       recordId,
-      { $set: Flattener.flattenRecordDataForUpdates(changes, null, flattenedFields) },
+      {
+        $set: Flattener
+          .flattenRecordDataForUpdates(changes, null, flattenedFields, this._record),
+      },
       { new: true, runValidators: true },
     );
 

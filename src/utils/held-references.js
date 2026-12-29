@@ -32,6 +32,14 @@ function schemasOf(schema, object) {
 
 const elementTypeOf = (type) => (type.instance === 'Map' ? type.$__schemaType : type.caster);
 
+const NUMBERS = ['BigInt', 'Decimal128', 'Double', 'Int32', 'Number'];
+
+/** Whether what one mongoose path stores may match a search made for the type of another. */
+export function isSearchedAs(held, searched) {
+  const [one, other] = [held, searched].map((type) => (elementTypeOf(type) ?? type).instance);
+  return one === 'Mixed' || one === other || (NUMBERS.includes(one) && NUMBERS.includes(other));
+}
+
 /** Every reference declared at a mongoose path or anywhere beneath it. */
 export function referencesBeneath(type, seen = new Set()) {
   if (!type?.instance) return [];

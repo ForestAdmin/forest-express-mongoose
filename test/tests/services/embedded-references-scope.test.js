@@ -37,7 +37,9 @@ describe('service > scope of the references held by nested objects and several k
     const ref = { type: 'ObjectId', ref: 'ErClient' };
     const code = { type: String, ref: 'ErCode' };
     const withoutId = { _id: false };
-    const note = new Schema({ on: String, about: String, body: { text: String } }, { _id: false, discriminatorKey: 'kind' });
+    const note = new Schema({
+      on: String, about: String, words: String, body: { text: String },
+    }, { _id: false, discriminatorKey: 'kind' });
     const event = new Schema({ label: String, by: ref }, { discriminatorKey: 'kind', _id: false });
     const clientSchema = new Schema({
       name: String,
@@ -70,10 +72,16 @@ describe('service > scope of the references held by nested objects and several k
       }, withoutId),
       events: [event],
       lost: [{ type: Schema.Types.ObjectId, ref: 'ErMissing' }],
+      pals: { type: [ref], default: undefined },
+      years: { type: Map, of: new Schema({ roles: { type: Map, of: ref } }, withoutId) },
+      matrix: {
+        type: [[new Schema({ owner: ref, label: String }, withoutId)]], default: undefined,
+      },
       spots: { type: Map, of: event },
       grid: [[ref]],
       aliases: [{ type: String, ref: 'ErClient' }],
       groups: [new Schema({
+        label: String,
         pals: [ref],
         rows: { type: [new Schema({ owner: ref, label: String }, withoutId)], default: undefined },
       }, withoutId)],
@@ -100,7 +108,9 @@ describe('service > scope of the references held by nested objects and several k
     clientSchema.pre('findOneAndUpdate', () => { if (hookError) throw hookError; });
     Client = mongoose.model('ErClient', clientSchema, 'er_clients');
     Object.entries({
-      Linked: { on: { type: String, ref: 'ErClient' }, about: ref, body: { owner: ref } },
+      Linked: {
+        on: { type: String, ref: 'ErClient' }, about: ref, words: { type: [code], default: undefined }, body: { owner: ref },
+      },
       Labelled: { on: { type: String, ref: 'ErTag' }, body: { owner: String } },
       Bare: {},
     }).forEach(([kind, fields]) => Client.schema.path('notes').discriminator(kind, new Schema(fields, withoutId)));
@@ -139,18 +149,32 @@ describe('service > scope of the references held by nested objects and several k
     Order = mongoose.model('ErOrder', new Schema({
       buyer: ref, amount: Schema.Types.Decimal128,
     }), 'er_orders');
-    mongoose.model('ErSeat', new Schema({ _id: { client: ref, rank: Number } }), 'er_seats');
+    mongoose.model('ErSeat', new Schema({ _id: { client: ref, rank: Number, code } }), 'er_seats');
     Flat = mongoose.model('ErFlat', new Schema({
       details: { owner: ref, pals: [ref], note: String },
       info: new Schema({ text: String }, { discriminatorKey: 'kind' }),
+      other: {
+        owner: ref,
+        note: String,
+        deep: { owner: ref, note: String },
+        roles: { type: Map, of: ref },
+      },
+      made: Date,
+      maker: 'ObjectId',
     }), 'er_flats');
     Flat.schema.path('info').discriminator('Linked', new Schema({ on: ref }, withoutId));
     Flat.schema.path('info').discriminator('Bare', new Schema({}, withoutId));
     Base = mongoose.model('ErBase', new Schema({
-      word: String, tag: 'ObjectId', title: String, meta: { owner: 'ObjectId', note: String }, made: ref,
+      word: String, words: String, any: String, tag: 'ObjectId', title: String, meta: { owner: 'ObjectId', note: String }, made: ref,
     }), 'er_bases');
     Base.discriminator('ErCar', new Schema({
-      word: code, tag: ref, title: ref, meta: { owner: ref, note: String }, made: { type: 'ObjectId', ref: 'ErMaker' },
+      word: code,
+      words: [code],
+      any: { type: Schema.Types.Mixed, ref: 'ErCode' },
+      tag: ref,
+      title: ref,
+      meta: { owner: ref, note: String },
+      made: { type: 'ObjectId', ref: 'ErMaker' },
     }));
 
     const options = { Mongoose: mongoose, connections: { mongoose } };
@@ -430,6 +454,74 @@ describe('service > scope of the references held by nested objects and several k
       });
     });
 
+    it.each([
+      ['sent back as null', { other: null }, { owner: BOB, deep: { owner: BOB }, roles: { boss: BOB } }],
+      ['holding one sent back as null', { other: { owner: null, note: 'z', deep: null } },
+        {
+          owner: BOB, note: 'z', deep: { owner: BOB }, roles: { boss: BOB, peer: CAROL },
+        }],
+    ])('empties what is shown of an object %s, beside a flattened one', async (_name, sent, expected) => {
+      expect.assertions(1);
+      const held = { owner: BOB, note: 'n' };
+      const { _id } = await Flat.create({
+        other: { ...held, deep: held, roles: { boss: BOB, peer: CAROL } },
+      });
+
+      await new ResourceUpdater(Flat, { timezone, recordId: String(_id) }, sent, user).perform();
+
+      expect(json(await Flat.findById(_id).lean()).other).toStrictEqual(expected);
+    });
+
+    it('saves a date and an id beside a flattened object', async () => {
+      expect.assertions(1);
+      const { _id } = await Flat.create({ details: { note: 'n' } });
+      const sent = { made: new Date(0), maker: new mongoose.Types.ObjectId(CAROL) };
+
+      await new ResourceUpdater(Flat, { timezone, recordId: String(_id) }, sent, user).perform();
+
+      expect(json(await Flat.findById(_id).lean()))
+        .toMatchObject({ made: '1970-01-01T00:00:00.000Z', maker: CAROL });
+    });
+
+    it('removes an entry of a map held under a number', async () => {
+      expect.assertions(1);
+      await setAlice({ years: { 2024: { roles: { boss: BOB, peer: CAROL, other: DAVE } } } });
+
+      await save({ years: { 2024: { roles: { other: DAVE } } } });
+
+      expect(await storedAt('years')).toStrictEqual({ 2024: { roles: { boss: BOB, other: DAVE } } });
+    });
+
+    it('saves a plain field of every row by its path', async () => {
+      expect.assertions(1);
+      await setAlice({ lines: [{ _id: LINE, owner: BOB, quantity: 1 }] });
+
+      await save({ 'lines.$[].quantity': 5 });
+
+      expect(await storedAt('lines')).toMatchObject([{ owner: BOB, quantity: 5 }]);
+    });
+
+    it('keeps the hidden keys of a list of lists saved by its places', async () => {
+      expect.assertions(4);
+      await setAlice({ matrix: [[{ owner: BOB, label: 'a' }]], grid: [[BOB]] });
+
+      await save({ 'matrix.0.0.owner': null, 'matrix.0.0.label': 'b' });
+
+      expect(await storedAt('matrix')).toStrictEqual([[{ owner: BOB, label: 'b' }]]);
+      await expect(saveRow('grid', '0', { 0: null })).rejects.toMatchObject({ status: 400 });
+      await expect(saveRow('matrix', '0', { 0: { label: 'c' } })).rejects.toMatchObject({ status: 400 });
+      expect(await storedAt('grid')).toStrictEqual([[BOB]]);
+    });
+
+    it('keeps the hidden keys of a map held under a number, saved by its path', async () => {
+      expect.assertions(1);
+      await setAlice({ years: { 2024: { roles: { boss: BOB } } } });
+
+      await save({ 'years.2024.roles': null });
+
+      expect(await storedAt('years')).toStrictEqual({ 2024: { roles: { boss: BOB } } });
+    });
+
     it('keeps the hidden keys of an object sent back as null', async () => {
       expect.assertions(2);
       await setAlice({ seats: [{ role: 'a', by: { owner: BOB } }], sub: { extra: { owner: EVE } } });
@@ -444,7 +536,7 @@ describe('service > scope of the references held by nested objects and several k
       ['a subdocument', (key) => ({ sub: { pals: [key], qty: 'zz' } })],
       ['a list of a subdocument', (key) => ({ sub: { pals: [key, 'zz'] } })],
       ['a list of a subdocument sent by its path', (key) => ({ 'sub.pals': [key, 'zz'] })],
-      ['a subdocument beside a field of the same name', (key) => ({ friends: [CAROL], sub: { pals: [key], qty: 'zz' }, name: 'x' })],
+      ['a subdocument beside a field of the same name', (key) => ({ pals: [CAROL], sub: { pals: [key, 'zz'] } })],
       ['a map of lists', (key) => ({ teams: { red: [key, 'zz'] } })],
     ])('refuses a value alike whichever key is sent in %s', async (_name, sent) => {
       expect.assertions(2);
@@ -662,6 +754,17 @@ describe('service > scope of the references held by nested objects and several k
       expect(json(await Flat.findById(flat._id).lean()).info).toMatchObject({ kind: 'Linked', text: 'a', on: BOB });
     });
 
+    it('saves the kind of an object by itself when it holds a visible key', async () => {
+      expect.assertions(1);
+      const flat = await Flat.create({ info: { kind: 'Linked', text: 'a', on: CAROL } });
+
+      await new ResourceUpdater(
+        Flat, { timezone, recordId: String(flat._id) }, { 'info.kind': 'Bare' }, user,
+      ).perform();
+
+      expect(json(await Flat.findById(flat._id).lean()).info).toMatchObject({ kind: 'Bare', text: 'a' });
+    });
+
     it('changes the kind of an object for custom code that sends its hidden key back', async () => {
       expect.assertions(2);
       await setAlice({ spots: { desk: { kind: 'Owned', target: BOB } } });
@@ -761,6 +864,16 @@ describe('service > scope of the references held by nested objects and several k
 
       expect(await refusalOf(BOB)).toBe('The value of "pals" is not valid.');
       expect(await refusalOf(EVE)).toBe('The value of "pals" is not valid.');
+    });
+
+    it('explains the refusal of another field of an element alike whichever key is sent', async () => {
+      expect.assertions(2);
+      await setAlice({ groups: [{ pals: [BOB], label: 'a' }] });
+      const refusalOf = (key) => saveRow('groups', '0', { pals: [key], label: { a: 1 } })
+        .catch(({ message }) => message);
+
+      expect(await refusalOf(BOB)).toBe('The value of "label" is not valid.');
+      expect(await refusalOf(EVE)).toBe('The value of "label" is not valid.');
     });
 
     it('keeps the hidden keys of a record a hook of the project leaves out', async () => {
@@ -1020,6 +1133,24 @@ describe('service > scope of the references held by nested objects and several k
       expect(await storedAt('steps')).toStrictEqual(stored);
     });
 
+    it('drops the visible key it leaves out of an object', async () => {
+      expect.assertions(1);
+      await setAlice({ sub: { extra: { owner: CAROL }, qty: 1 } });
+
+      await saveAsCustom({ sub: { qty: 2 } });
+
+      expect(await storedAt('sub')).toStrictEqual({ qty: 2 });
+    });
+
+    it('saves one place of a list of keys', async () => {
+      expect.assertions(1);
+      await setAlice({ friends: [BOB, CAROL] });
+
+      await saveAsCustom({ 'friends.1': DAVE });
+
+      expect(await storedAt('friends')).toStrictEqual([BOB, DAVE]);
+    });
+
     it('refuses to empty a hidden key in one of two edited lists', async () => {
       expect.assertions(2);
       const groups = [{ pals: [BOB, CAROL] }, { pals: [EVE] }];
@@ -1029,6 +1160,44 @@ describe('service > scope of the references held by nested objects and several k
         .rejects.toMatchObject({ status: 400 });
       expect(await storedAt('groups')).toStrictEqual(groups);
     });
+  });
+
+  it('answers without its values an error of the database', async () => {
+    expect.assertions(4);
+    const logger = jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
+    await setAlice({ lines: [{ owner: BOB }] });
+
+    expect(await refusal({ 'lines.quantity': 5 })).toBe('MongoServerError: The changes could not be saved.');
+    expect(logger.mock.calls).toStrictEqual([[expect.stringContaining('Cannot create field')]]);
+
+    await setAlice({ lines: [{ owner: CAROL }] });
+
+    expect(await refusal({ 'lines.quantity': 5 })).toContain('Cannot create field');
+
+    hookError = Object.assign(new Error('down'), { name: 'MongoNetworkError' });
+
+    expect(await refusal({ 'lines.quantity': 5 })).toBe('MongoNetworkError: down');
+  });
+
+  it('names no field when a duplicate key error names none', async () => {
+    expect.assertions(1);
+    await setAlice({ 'meta.owner': BOB });
+    hookError = Object.assign(new Error('dup key: { x }'), { name: 'MongoServerError', code: 11000 });
+
+    expect(await refusal({ name: 'Bob' })).toBe('MongoServerError: A value is not valid.');
+  });
+
+  it('saves an element as sent, and throws the error as it is, without a user', async () => {
+    expect.assertions(2);
+    await setAlice({ lines: [{ owner: BOB, quantity: 1 }] });
+    const update = (line) => new EmbeddedDocumentUpdater(
+      Client, { recordId: ALICE, recordIndex: '0' }, 'lines', line,
+    ).perform();
+
+    await update({ owner: null, quantity: 2 });
+
+    expect(await storedAt('lines')).toMatchObject([{ owner: null, quantity: 2 }]);
+    await expect(update({ quantity: 'many' })).rejects.toThrow('Cast to Number failed for value "many"');
   });
 
   describe('when a kind of the records declares references of its own', () => {
@@ -1146,6 +1315,18 @@ describe('service > scope of the references held by nested objects and several k
       await Base.create({ title: 'plain' });
 
       expect(await read({ search: 'plain' })).toBe(1);
+    });
+
+    it.each(['words', 'any'])('does not search on the texts a kind holds as keys in %s', async (field) => {
+      expect.assertions(3);
+      await mongoose.model('ErCar').updateOne({ _id: LINE }, { word: 'xyz', [field]: 'abc' });
+
+      expect(await read({ search: 'ab' })).toBe(0);
+      expect(await read({ search: 'xy' })).toBe(0);
+
+      scopes = {};
+
+      expect(await read({ search: 'ab' })).toBe(1);
     });
 
     it('does not search on them', async () => {
@@ -1315,6 +1496,31 @@ describe('service > scope of the references held by nested objects and several k
       scopes = {};
 
       expect(await found(BOB.slice(0, 23))).toBe(1);
+    });
+
+    it('does not search on the keys that a kind of object lists in place of a text', async () => {
+      expect.assertions(2);
+      const found = (search) => new ResourcesGetter(Client, null, {
+        timezone, search, searchExtended: '1',
+      }, user).count();
+      await setAlice({ notes: [{ kind: 'Linked', words: ['abc'] }] });
+
+      expect(await found('ab')).toBe(0);
+
+      scopes = {};
+
+      expect(await found('ab')).toBe(1);
+    });
+
+    it('finds a record whose id is an object holding a key', async () => {
+      expect.assertions(1);
+      const Seat = mongoose.model('ErSeat');
+      const recordId = { rank: 1, code: 'abc' };
+      await Seat.create({ _id: recordId });
+
+      const found = await new ResourceGetter(Seat, { recordId, timezone }, user).perform();
+
+      expect(json(found)._id).toStrictEqual(recordId);
     });
 
     it('compares a whole list at a path several kinds share', async () => {
@@ -1585,6 +1791,19 @@ describe('service > scope of the references held by nested objects and several k
       return records.map(({ name }) => name);
     };
 
+    it.each([['details@@@owner', [CAROL, DAVE]], ['-details@@@owner', [DAVE, CAROL]]])('sorts on a flattened relation: %s', async (sort, expected) => {
+      expect.assertions(1);
+      await Flat.create([{ details: { owner: sort[0] === '-' ? CAROL : DAVE } },
+        { details: { owner: sort[0] === '-' ? DAVE : CAROL } }]);
+
+      const [records] = await new ResourcesGetter(
+        Flat, null, { timezone, sort, page: { number: 1, size: 15 } }, user,
+      ).perform();
+
+      expect(records.map(({ details }) => String(details.owner._id ?? details.owner)))
+        .toStrictEqual(expected);
+    });
+
     it('leaves out a sort on a key, or on what holds one, of a collection with a scope', async () => {
       expect.assertions(6);
       const unsorted = await namesSortedBy();
@@ -1649,6 +1868,9 @@ describe('service > scope of the references held by nested objects and several k
       ['a value', ValueStatGetter, { aggregateFieldName: 'numbers' }],
       ['a line', LineStatGetter, { groupByFieldName: 'seen', aggregateFieldName: 'numbers' }],
       ['a line of days', LineStatGetter, { groupByFieldName: 'days' }],
+      ['a pie named through a variable', PieStatGetter, { groupByFieldName: 'name', aggregateFieldName: '$ROOT.numbers' }],
+      ['a value named through a variable', ValueStatGetter, { aggregateFieldName: '$CURRENT.numbers' }],
+      ['a line named through a variable', LineStatGetter, { groupByFieldName: 'seen', aggregateFieldName: '$ROOT.numbers' }],
     ])('refuses %s adding up or grouping by those of a collection with a scope', async (_name, Getter, params) => {
       expect.assertions(1);
       await expect(chart(Getter, params)).rejects.toMatchObject(refused);

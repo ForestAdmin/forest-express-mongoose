@@ -123,6 +123,6 @@ describe('service > resources-updater', () => {
       { field: 'population', type: 'Number' },
     ]);
     expect(spyFlattener).toHaveBeenCalledTimes(1);
-    expect(spyFlattener).toHaveBeenCalledWith(island, null, []);
+    expect(spyFlattener).toHaveBeenCalledWith(island, null, [], island);
   });
 });

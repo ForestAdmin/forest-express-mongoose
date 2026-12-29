@@ -367,15 +367,16 @@ export async function isScopedKey(model, path, user, timezone, { isWithin = fals
 export async function isScopedSort(model, field, user, timezone) {
   const path = Flattener.unflattenFieldName(field);
   const isRelation = schemaOfModel(model)?.fields.filter(utils.isToOneReference)
-    .some((relation) => relation.field === path.split('.')[0]);
+    .some((relation) => `${path}.`.startsWith(`${Flattener.unflattenFieldName(relation.field)}.`));
   if (isRelation) return false;
   return isScopedKey(model, path, user, timezone, { isWithin: true });
 }
 
 /** Refuses a chart computed from keys the user may not see. */
 export async function refuseHiddenKeys(model, paths, user, timezone) {
-  const areScoped = await Promise.all(_.compact(paths)
-    .map((path) => isScopedKey(model, Flattener.unflattenFieldName(path), user, timezone)));
+  // A name opening with a variable of MongoDB is no field.
+  const areScoped = await Promise.all(_.compact(paths).map((path) => path.startsWith('$')
+    || isScopedKey(model, Flattener.unflattenFieldName(path), user, timezone)));
   if (areScoped.some(Boolean)) {
     throw createError(400, 'This chart cannot be shown, because it is computed from data you may '
       + 'not be allowed to see.');

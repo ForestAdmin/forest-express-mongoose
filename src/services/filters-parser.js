@@ -469,6 +469,8 @@ function FiltersParser(model, timezone, options, user) {
     const references = named.length && !declared.reference
       && types.some((type) => !referencesOf(type).length) ? [...named, null] : named;
     if (!references.length) {
+      // The key of the record itself is what names it, whatever it is made of.
+      if (path === '_id') return condition;
       return this.restrictWholeValueCondition(condition, [...types, ...typesBeneath(model, path)]);
     }
 
