@@ -26,6 +26,7 @@ describe('service > scope of the references held by nested objects and several k
   let Client;
   let Order;
   let Flat;
+  let Crew;
   let Base;
   let scopes;
   let hookError;
@@ -159,6 +160,13 @@ describe('service > scope of the references held by nested objects and several k
       buyer: ref, amount: Schema.Types.Decimal128,
     }), 'er_orders');
     mongoose.model('ErSeat', new Schema({ _id: { client: ref, rank: Number, code } }), 'er_seats');
+    Crew = mongoose.model('ErCrew', new Schema({
+      name: String,
+      crews: [{ type: Map, of: ref }],
+      squads: [{ type: Map, of: { label: String, lead: { owner: ref } } }],
+      shifts: [[{ type: Map, of: { type: Map, of: [ref] } }]],
+      rotas: { type: Map, of: [{ type: Map, of: ref }] },
+    }), 'er_crews');
     Flat = mongoose.model('ErFlat', new Schema({
       details: {
         owner: ref, pals: [ref], note: String, bosses: { type: Map, of: Schema.Types.ObjectId, ref: 'ErClient' },
@@ -258,6 +266,63 @@ describe('service > scope of the references held by nested objects and several k
   const slices = async (groupByFieldName, values = { aggregator: 'Count' }) => json((
     await new PieStatGetter(Order, { timezone, groupByFieldName, ...values }, null, user).perform()
   ).value);
+
+  describe('with maps held in lists', () => {
+    const stored = {
+      crews: [{ boss: BOB, peer: CAROL }],
+      squads: [{ a: { label: 'l', lead: { owner: BOB } }, b: { lead: { owner: CAROL } } }],
+      shifts: [[{ day: { am: [BOB, CAROL] } }]],
+      rotas: { may: [{ boss: BOB, peer: CAROL }] },
+    };
+    const served = json({
+      crews: [{ peer: CAROL }],
+      squads: [{ a: { label: 'l', lead: {} }, b: { lead: { owner: CAROL } } }],
+      shifts: [[{ day: { am: [CAROL] } }]],
+      rotas: { may: [{ peer: CAROL }] },
+    });
+    const asIds = (value) => _.cloneDeepWith(value, (one) => (
+      typeof one === 'string' && one.length === 24 ? new mongoose.Types.ObjectId(one) : undefined));
+    let recordId;
+    const saveCrew = (values) => new ResourceUpdater(
+      Crew, { timezone, recordId }, values, user,
+    ).perform();
+
+    // eslint-disable-next-line jest/no-hooks
+    beforeEach(async () => {
+      recordId = String((await Crew.create({ name: 'one', ...stored }))._id);
+    });
+
+    // Mongoose does not cast what these maps hold.
+    it.each([['text', json], ['ObjectId', asIds]])('serves them without their hidden keys, stored as %s', async (_name, storedAs) => {
+      expect.assertions(1);
+      await Crew.collection.updateOne({}, { $set: storedAs(json(stored)) });
+
+      const record = json(await new ResourceGetter(Crew, { timezone, recordId }, user).perform());
+
+      expect(_.pick(record, Object.keys(served))).toStrictEqual(served);
+    });
+
+    it.each(Object.keys(stored))('refuses to edit %s, and leaves it as stored when unchanged', async (field) => {
+      expect.assertions(2);
+
+      await expect(saveCrew({ [field]: null })).rejects.toMatchObject({ status: 400 });
+
+      await saveCrew({ [field]: served[field], name: 'two' });
+
+      expect(json(await Crew.findById(recordId).lean()))
+        .toMatchObject({ [field]: json(stored[field]), name: 'two' });
+    });
+
+    it.each(['crews', 'crews:boss', 'squads', 'shifts', 'rotas'])('shows no hidden key in a chart by %s', async (field) => {
+      expect.assertions(1);
+
+      const chart = await new PieStatGetter(Crew, {
+        timezone, groupByFieldName: field, aggregator: 'Count',
+      }, null, user).perform().then(({ value }) => value, ({ message }) => message);
+
+      expect(JSON.stringify(chart)).not.toContain(String(BOB));
+    });
+  });
 
   describe('when saving', () => {
     const messageFor = (field) => `Your changes were not saved, because "${field}" holds data you cannot see, `

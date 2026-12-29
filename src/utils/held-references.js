@@ -30,7 +30,23 @@ function schemasOf(schema, object) {
   return own ? [own] : [schema, ...kindsOf(schema)];
 }
 
-const elementTypeOf = (type) => (type.instance === 'Map' ? type.$__schemaType : type.caster);
+// The types of the values of the maps mongoose gives none, those held in lists.
+const mapValueTypes = new WeakMap();
+const elementTypeOf = (type) => (type.instance === 'Map'
+  ? type.$__schemaType ?? mapValueTypes.get(type) : type.caster);
+
+// A type of a schema, once the maps it holds have the types a map outside a list would have.
+function typeOf({ constructor: Schema }, type) {
+  for (let held = type; held; held = elementTypeOf(held)) {
+    if (held.instance === 'Map' && held.options?.of && !elementTypeOf(held)) {
+      const { of } = held.options;
+      mapValueTypes.set(held, new Schema({ map: { type: Map, of } }).path('map').$__schemaType);
+    }
+  }
+  return type;
+}
+
+const typesOf = (schema) => _.mapValues(schema.paths, (type) => typeOf(schema, type));
 
 const NUMBERS = ['BigInt', 'Decimal128', 'Double', 'Int32', 'Number'];
 
@@ -49,7 +65,7 @@ export function referencesBeneath(type, seen = new Set()) {
   const schemas = embeddedSchemas(type).filter((schema) => !seen.has(schema));
   schemas.forEach((schema) => seen.add(schema));
   return _.uniq([
-    ...schemas.flatMap((schema) => Object.values(schema.paths)),
+    ...schemas.flatMap((schema) => Object.values(typesOf(schema))),
     elementTypeOf(type),
   ].flatMap((held) => referencesBeneath(held, seen)));
 }
@@ -65,7 +81,7 @@ function inEmbedded(schema, path, read) {
 }
 
 function typesBeneathIn(schema, path) {
-  const beneath = Object.entries(schema?.paths ?? {})
+  const beneath = Object.entries(schema ? typesOf(schema) : {})
     .filter(([name]) => name.startsWith(`${path}.`))
     .map(([name, type]) => [name.slice(path.length), type]);
   return [...beneath, ...inEmbedded(schema, path, typesBeneathIn)];
@@ -73,7 +89,8 @@ function typesBeneathIn(schema, path) {
 
 function typesIn(schema, path) {
   // Some kinds of embedded objects may have the path alone, or declare it another way.
-  return _.compact([schema?.path?.(path), ...inEmbedded(schema, path, typesIn)]);
+  const type = schema?.path?.(path);
+  return _.compact([type && typeOf(schema, type), ...inEmbedded(schema, path, typesIn)]);
 }
 
 /** The mongoose types of a path of the model: several when it depends on the kind of object. */
@@ -94,7 +111,7 @@ function typesHeldBy(type, names) {
     return typesHeldBy(element, names.slice(1));
   }
   return embeddedSchemas(type).flatMap((schema) => names.flatMap((_name, index) => (
-    typesHeldBy(schema.paths[names.slice(0, index + 1).join('.')], names.slice(index + 1)))));
+    typesHeldBy(typesOf(schema)[names.slice(0, index + 1).join('.')], names.slice(index + 1)))));
 }
 
 /** The fields that tell the kind of the object embedded at a place of a record. */
@@ -114,7 +131,7 @@ const isMapElement = (name) => name.includes('$*');
 const isInId = (path) => path.split('.')[0] === '_id';
 
 function findIn(schemas, prefix, record, add) {
-  schemas.forEach((schema) => Object.entries(schema.paths).forEach(([name, type]) => {
+  schemas.forEach((schema) => Object.entries(typesOf(schema)).forEach(([name, type]) => {
     if (isMapElement(name) || (!prefix && isInId(name))) return;
     // The two call each other: an element of a list may be an object holding references.
     // eslint-disable-next-line no-use-before-define
