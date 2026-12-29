@@ -73,6 +73,14 @@ describe('service > scope of the references held by nested objects and several k
       events: [event],
       lost: [{ type: Schema.Types.ObjectId, ref: 'ErMissing' }],
       pals: { type: [ref], default: undefined },
+      halls: { type: Map, of: { type: Map, of: ref } },
+      desks: {
+        type: Map,
+        of: {
+          type: Map,
+          of: new Schema({ owner: ref, label: String, meta: { owner: ref } }, withoutId),
+        },
+      },
       years: { type: Map, of: new Schema({ roles: { type: Map, of: ref } }, withoutId) },
       matrix: {
         type: [[new Schema({ owner: ref, label: String }, withoutId)]], default: undefined,
@@ -501,6 +509,21 @@ describe('service > scope of the references held by nested objects and several k
       await save({ 'lines.$[].quantity': 5 });
 
       expect(await storedAt('lines')).toMatchObject([{ owner: BOB, quantity: 5 }]);
+    });
+
+    it.each([
+      ['a key', 'halls', { a: { x: BOB } }, { 'halls.a.x': null }, { a: { x: BOB } }],
+      ['a key of an object', 'desks', { a: { x: { owner: BOB } } }, { 'desks.a.x.owner': null }, { a: { x: { owner: BOB } } }],
+      ['a whole object', 'desks', { a: { x: { owner: BOB, label: 'a' } } }, { 'desks.a.x': { label: 'z' } }, { a: { x: { owner: BOB, label: 'z' } } }],
+      ['a nested object', 'desks', { a: { x: { meta: { owner: BOB } } } }, { 'desks.a.x.meta': {} }, { a: { x: { meta: { owner: BOB } } } }],
+      ['a plain field', 'desks', { a: { x: { owner: BOB, label: 'a' } } }, { 'desks.a.x.label': 'z' }, { a: { x: { owner: BOB, label: 'z' } } }],
+    ])('keeps the hidden keys of a map of maps when saving %s by its path', async (_name, field, stored, sent, expected) => {
+      expect.assertions(1);
+      await setAlice({ [field]: stored });
+
+      await save(sent);
+
+      expect(await storedAt(field)).toStrictEqual(expected);
     });
 
     it('saves a plain field of every row of a list of lists by its path', async () => {
@@ -1522,6 +1545,13 @@ describe('service > scope of the references held by nested objects and several k
       scopes = {};
 
       expect(await found('ab')).toBe(1);
+    });
+
+    it('keeps every client in scope when filtering out a key no list of lists holds', async () => {
+      expect.assertions(1);
+      await setAlice({ matrix: [[{ owner: CAROL }]] });
+
+      expect(await count('matrix:owner', 'not_equal', DAVE)).toBe(3);
     });
 
     it('finds a record whose id is an object holding a key', async () => {

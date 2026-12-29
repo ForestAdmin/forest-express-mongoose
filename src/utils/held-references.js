@@ -54,15 +54,11 @@ export function referencesBeneath(type, seen = new Set()) {
   ].flatMap((held) => referencesBeneath(held, seen)));
 }
 
-// The schema of the objects a path holds, in a list of lists too.
-const heldSchemaOf = (type) => type?.schema
-  ?? (type?.instance === 'Array' ? heldSchemaOf(type.caster) : undefined);
-
 // What `read` finds in the objects embedded along a path, whose schemas a path may go into.
 function inEmbedded(schema, path, read) {
   const names = path.split('.');
   return names.slice(1).flatMap((_name, index) => {
-    const embedded = heldSchemaOf(schema?.path?.(names.slice(0, index + 1).join('.')));
+    const embedded = schema?.path?.(names.slice(0, index + 1).join('.'))?.schema;
     const rest = names.slice(index + 1).join('.').replace(/^\d+\./, '');
     return embedded ? [embedded, ...kindsOf(embedded)].flatMap((kind) => read(kind, rest)) : [];
   });
@@ -88,22 +84,32 @@ export const typesAt = (model, path) => _.uniq(embeddedSchemas(model)
 export const typesBeneath = (model, path) => _.uniq(embeddedSchemas(model)
   .flatMap((schema) => typesBeneathIn(schema, path)).map(([, type]) => type));
 
-// The schemas of the object held at the end of names, places in lists and names in maps included.
-function schemasAt(type, names) {
-  if (['Array', 'Map'].includes(type?.instance)) {
+// The types of what is held at the end of names, places in lists and names in maps included.
+function typesHeldBy(type, names) {
+  if (!type) return [];
+  if (!names.length || referencesOf(type).length) return [type];
+  if (['Array', 'Map'].includes(type.instance)) {
     const element = type.instance === 'Array' && type.schema
-      ? { schema: type.schema } : elementTypeOf(type);
-    return names.length ? schemasAt(element, names.slice(1)) : [];
+      ? { instance: 'Embedded', schema: type.schema } : elementTypeOf(type);
+    return typesHeldBy(element, names.slice(1));
   }
-  if (!type?.schema) return [];
-  if (!names.length) return [type.schema];
   return embeddedSchemas(type).flatMap((schema) => names.flatMap((_name, index) => (
-    schemasAt(schema.paths[names.slice(0, index + 1).join('.')], names.slice(index + 1)))));
+    typesHeldBy(schema.paths[names.slice(0, index + 1).join('.')], names.slice(index + 1)))));
+}
+
+/** Whether what a place of a record holds is, or may hold, a reference. */
+export function isHoldingReferences(model, place) {
+  const types = typesHeldBy(model, place.split('.'));
+  // An object that is no path of its own is read as what holds it.
+  return types.length ? types.some((type) => referencesBeneath(type).length > 0)
+    : place.includes('.') && isHoldingReferences(model, place.replace(/\.[^.]*$/, ''));
 }
 
 /** The fields that tell the kind of the object embedded at a place of a record. */
-export const kindFieldsAt = (model, path) => _.uniq(schemasAt(model, path.split('.'))
-  .filter((schema) => kindsOf(schema).length)
+export const kindFieldsAt = (model, path) => _.uniq(typesHeldBy(model, path.split('.'))
+  .filter(({ instance }) => !['Array', 'Map'].includes(instance))
+  .map(({ schema }) => schema)
+  .filter((schema) => schema && kindsOf(schema).length)
   .map((schema) => schema.options?.discriminatorKey ?? '__t'));
 
 /** The paths holding a list along a path of the model, itself included. */
