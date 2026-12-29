@@ -60,7 +60,11 @@ describe('service > scope of the references held by nested objects and several k
         members: [new Schema({ owner: ref }, withoutId)],
       }],
       sub: new Schema({
-        extra: { owner: ref, code }, pals: { type: [ref], default: undefined }, qty: Number,
+        extra: { owner: ref, code },
+        pals: { type: [ref], default: undefined },
+        qty: Number,
+        data: Schema.Types.Mixed,
+        rows: { type: [new Schema({ owner: ref, label: String })], default: undefined },
       }, withoutId),
       events: [event],
       lost: [{ type: Schema.Types.ObjectId, ref: 'ErMissing' }],
@@ -133,7 +137,7 @@ describe('service > scope of the references held by nested objects and several k
     }), 'er_orders');
     mongoose.model('ErSeat', new Schema({ _id: { client: ref, rank: Number } }), 'er_seats');
     Flat = mongoose.model('ErFlat', new Schema({
-      details: { pals: [ref], note: String },
+      details: { owner: ref, pals: [ref], note: String },
       info: new Schema({ text: String }, { _id: false, discriminatorKey: 'kind' }),
     }), 'er_flats');
     Flat.schema.path('info').discriminator('Linked', new Schema({ on: ref }, withoutId));
@@ -312,7 +316,7 @@ describe('service > scope of the references held by nested objects and several k
       });
 
       expect((await storedAt('lines'))[0]).toMatchObject({ quantity: 5, members: lines[0].members });
-      expect((await storedAt('steps')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE, null]);
+      expect((await storedAt('steps')).map(({ owner = null }) => owner)).toStrictEqual([BOB, EVE, null]);
     });
 
     it('refuses such elements exchanged that only the id of what they hold tells apart', async () => {
@@ -353,6 +357,53 @@ describe('service > scope of the references held by nested objects and several k
       await save({ steps: [{ label: 'a', owner: null }, { label: 'a', owner: null }] });
 
       expect((await storedAt('steps')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE]);
+    });
+
+    it('keeps the undeclared fields of an unchanged list sent without them', async () => {
+      expect.assertions(2);
+      const rows = [{ kind: 'Tied', tie: BOB, label: 'a' }, { kind: 'Noted', tie: 'text', label: 'z' }];
+      await setAlice({ events: rows });
+      const before = await storedAt('events');
+
+      await save({ events: [{ kind: 'Tied', label: 'a' }, { kind: 'Noted', label: 'z' }] });
+
+      expect(before[1]).toMatchObject({ tie: 'text' });
+      expect(await storedAt('events')).toStrictEqual(before);
+    });
+
+    it('saves a value of any type as sent beside a hidden key', async () => {
+      expect.assertions(1);
+      await setAlice({ sub: { extra: { owner: BOB }, data: [1, 2] } });
+
+      await save({ sub: { extra: { owner: null }, data: { a: 1 } } });
+
+      expect(await storedAt('sub')).toStrictEqual({ extra: { owner: BOB }, data: { a: 1 } });
+    });
+
+    it('empties the rows of an object sent back as null', async () => {
+      expect.assertions(1);
+      const rows = [{ _id: BOB, owner: BOB, label: 'a' }, { _id: CAROL, owner: CAROL, label: 'b' }];
+      await setAlice({ sub: { extra: { owner: BOB }, qty: 1, rows } });
+
+      await save({ sub: null });
+
+      expect(await storedAt('sub')).toStrictEqual({ extra: { owner: BOB } });
+    });
+
+    it('empties what is shown of a flattened object sent back as null', async () => {
+      expect.assertions(1);
+      const { _id } = await Flat.create({
+        details: { owner: BOB, pals: [BOB, CAROL], note: 'n' },
+        info: { kind: 'Linked', on: BOB, text: 't' },
+      });
+      const sent = { details: null, info: null };
+
+      await new ResourceUpdater(Flat, { timezone, recordId: String(_id) }, sent, user).perform();
+
+      expect(json(await Flat.findById(_id).select('-_id -__v').lean())).toStrictEqual({
+        details: { owner: BOB, pals: [BOB], note: null },
+        info: { kind: 'Linked', on: BOB, text: null },
+      });
     });
 
     it('keeps the hidden keys of an object sent back as null', async () => {
@@ -814,6 +865,26 @@ describe('service > scope of the references held by nested objects and several k
 
       expect((await storedAt('seats'))[0]).toMatchObject({ num: 1, qty: 3 });
       await expect(saveAsCustom({ seats: [{ num: null, qty: 1 }] })).rejects.toThrow('hold data you cannot see');
+    });
+
+    it('reads the key of a record sent in place of it', async () => {
+      expect.assertions(1);
+      await setAlice({ steps: [{ owner: BOB, label: 'a' }] });
+
+      await saveAsCustom({ steps: [{ owner: { _id: BOB, name: 'Bob' }, label: 'x' }] });
+
+      expect(await storedAt('steps')).toStrictEqual([{ owner: BOB, label: 'x' }]);
+    });
+
+    it('names the value refused beside a list sent as documents', async () => {
+      expect.assertions(2);
+      await setAlice({ lines: [{ _id: BOB, owner: BOB, quantity: 1 }] });
+      const { lines } = await Client.findById(ALICE);
+
+      const error = await saveAsCustom({ age: 5, lines }).catch((cause) => cause);
+
+      expect(error.name).toBe('ValidationError');
+      expect(error.message).toContain('age');
     });
 
     it('puts no key of one row in the list of another moved in its place', async () => {

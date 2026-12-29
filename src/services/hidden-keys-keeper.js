@@ -40,7 +40,8 @@ function valuesIn(value, path = '') {
   if (Array.isArray(value)) return value.flatMap((element) => valuesIn(element, path));
   return _.isObject(value)
     ? Object.keys(value).flatMap((name) => valuesIn(value[name], `${path}.${name}`))
-    : [`${path}: ${JSON.stringify(value)}`];
+    // A key may come back as the record it names, which mongoose reads the key of.
+    : [`${path.replace(/\._id$/, '')}: ${JSON.stringify(value)}`];
 }
 
 // The values of what is stored that the user may not see.
@@ -87,11 +88,11 @@ function isAsServed(served, sent, fields) {
 }
 
 /*
- * Which served element each element sent back is, known by its id. One whose id does not come back
- * was removed. Nothing tells the others apart: where they hold a key the user may not see, they
- * are saved when left as they were served, or when custom code, which reads these keys, sends each
- * of them back. The save is refused otherwise: telling the interface that they all came back would
- * confirm a guess.
+ * Which served element each element sent back is, known by its id, and the ones left unchanged, to
+ * save as stored. An element whose id does not come back was removed. Nothing tells the others
+ * apart: where they hold a key the user may not see, they are saved when left as they were served,
+ * or when custom code, which reads these keys, sends each of them back. The save is refused
+ * otherwise: telling the interface that they all came back would confirm a guess.
  */
 function pairElements(name, stored, served, sent, { isReadAsStored, fieldsAt }) {
   // Written as JSON sends them back, an id being an object or a date at times.
@@ -101,6 +102,7 @@ function pairElements(name, stored, served, sent, { isReadAsStored, fieldsAt }) 
   const hasIds = !sent.length || sent.some(hasId);
 
   const pairs = new Map();
+  const unchanged = new Map();
   const unknown = [...served.keys()].filter((index) => {
     const id = idOf(served[index]);
     if (!hasIds || !id || servedById[id].length > 1) return true;
@@ -109,16 +111,16 @@ function pairElements(name, stored, served, sent, { isReadAsStored, fieldsAt }) 
     return false;
   });
   const hidden = unknown.flatMap((index) => hiddenValues(stored[index], served[index]));
-  if (!hidden.length) return pairs;
+  if (!hidden.length) return { pairs, unchanged };
 
   const places = [...sent.keys()].filter((at) => !pairs.has(at));
   const sentLeft = _.at(sent, places);
   if (isAsServed(asJson(_.at(served, unknown)), asJson(sentLeft), fieldsAt(name))) {
-    places.forEach((at, rank) => pairs.set(at, unknown[rank]));
+    places.forEach((at, rank) => unchanged.set(at, stored[unknown[rank]]));
   } else if (!isReadAsStored || !hasHiddenValues(_.at(stored, unknown), sentLeft, hidden)) {
     throw unclearRows(name);
   }
-  return pairs;
+  return { pairs, unchanged };
 }
 
 function withHiddenListKeys(stored, served, sent) {
@@ -140,9 +142,9 @@ function withHiddenListKeys(stored, served, sent) {
  * @param {boolean} context.isReadAsStored whether the sender reads the keys the user may not see
  */
 function withHiddenKeys(stored, served, given, path, context) {
+  if (_.isEqual(stored, served) || context.isOwnField(path)) return given;
   // Mongoose saves a single value as a list of it.
   const sent = Array.isArray(stored) && !_.isNil(given) ? _.castArray(given) : given;
-  if (_.isEqual(stored, served) || context.isOwnField(path)) return sent;
   if (sent === undefined && context.isSavedAlone(path)) return undefined;
   if (_.isNil(served)) return _.isNil(sent) ? stored : sent;
   if (Array.isArray(stored)) {
@@ -152,8 +154,9 @@ function withHiddenKeys(stored, served, given, path, context) {
     }
     if (sent === undefined) return stored;
     const name = withoutPlaces(path);
-    const pairs = pairElements(name, stored, served, sent ?? [], context);
+    const { pairs, unchanged } = pairElements(name, stored, served, sent ?? [], context);
     return sent && sent.map((element, at) => {
+      if (unchanged.has(at)) return unchanged.get(at);
       const index = pairs.get(at);
       return index === undefined ? element
         : withHiddenKeys(stored[index], served[index], element, `${path}.${index}`, context);
@@ -162,13 +165,21 @@ function withHiddenKeys(stored, served, given, path, context) {
   if (!_.isPlainObject(stored) || !_.isPlainObject(sent ?? {})) return sent;
   // An object given another kind has other fields, though some may have the same name.
   const kinds = context.kindsAt(path);
+  const ofKind = _.pick(stored, kinds.map(({ kindField }) => kindField));
   const otherKind = sent && kinds.find(({ kindField }) => (
     sent[kindField] !== undefined
       && !_.isEqual(sent[kindField] ?? null, stored[kindField] ?? null)));
   const kept = otherKind ? _.pick(stored, otherKind.sharedPaths(stored, sent)) : stored;
+  if (sent === null) {
+    // Emptied whole, it keeps nothing but its kind and what the user may not see.
+    const inEmptied = { ...context, isOwnField: () => false };
+    const emptied = _.mapValues(_.omit(stored, Object.keys(ofKind)), (value, name) => (
+      withHiddenKeys(value, served[name], null, `${path}.${name}`, inEmptied)));
+    return { ...ofKind, ...(context.isSavedAlone(path) ? emptied : _.omitBy(emptied, _.isNil)) };
+  }
   return {
     // Mongoose leaves a key out of an object whose kind it does not know.
-    ..._.pick(stored, kinds.map(({ kindField }) => kindField)),
+    ...ofKind,
     ...sent,
     ..._.omitBy(_.mapValues(kept, (value, name) => (
       withHiddenKeys(value, served[name], sent?.[name], `${path}.${name}`, context)
@@ -313,7 +324,7 @@ export async function withoutHiddenKeys(error, sent, saved, {
       || Object.values(value).some((held) => hasField(held, name)));
   // Within a subdocument or a map, the path refused is not the one from the record.
   const isWithin = (path) => hiding.length > 0 && !isDuplicateKey(error) && (!_.has(sent, path)
-    || hiding.some((name) => hasField(sent[name], path.split('.')[0])));
+    || hiding.some((name) => hasField(asJson(sent[name]), path.split('.')[0])));
   const mayTell = (path) => (Array.isArray(_.get(sent, path)) && isHiding(path)) || isWithin(path);
   if (_.isEqual(sent, saved)) {
     if (isDuplicateKey(error)) {
