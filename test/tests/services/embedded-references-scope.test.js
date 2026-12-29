@@ -138,7 +138,7 @@ describe('service > scope of the references held by nested objects and several k
     mongoose.model('ErSeat', new Schema({ _id: { client: ref, rank: Number } }), 'er_seats');
     Flat = mongoose.model('ErFlat', new Schema({
       details: { owner: ref, pals: [ref], note: String },
-      info: new Schema({ text: String }, { _id: false, discriminatorKey: 'kind' }),
+      info: new Schema({ text: String }, { discriminatorKey: 'kind' }),
     }), 'er_flats');
     Flat.schema.path('info').discriminator('Linked', new Schema({ on: ref }, withoutId));
     Flat.schema.path('info').discriminator('Bare', new Schema({}, withoutId));
@@ -371,6 +371,17 @@ describe('service > scope of the references held by nested objects and several k
       expect(await storedAt('events')).toStrictEqual(before);
     });
 
+    it('saves the other changes beside an unchanged list holding a value not valid any more', async () => {
+      expect.assertions(2);
+      const events = [{ kind: 'Scored', label: 'a', score: 'old' }, { kind: 'Tied', tie: BOB, label: 'b' }];
+      await Client.collection.updateOne({ name: 'Alice' }, { $set: { events } });
+
+      await save({ name: 'Alicia', events: [{ kind: 'Scored', label: 'a' }, { kind: 'Tied', label: 'b' }] });
+
+      expect(await storedAt('name')).toBe('Alicia');
+      expect((await storedAt('events'))[0]).toStrictEqual(events[0]);
+    });
+
     it('saves a value of any type as sent beside a hidden key', async () => {
       expect.assertions(1);
       await setAlice({ sub: { extra: { owner: BOB }, data: [1, 2] } });
@@ -394,7 +405,9 @@ describe('service > scope of the references held by nested objects and several k
       expect.assertions(1);
       const { _id } = await Flat.create({
         details: { owner: BOB, pals: [BOB, CAROL], note: 'n' },
-        info: { kind: 'Linked', on: BOB, text: 't' },
+        info: {
+          _id: CAROL, kind: 'Linked', on: BOB, text: 't',
+        },
       });
       const sent = { details: null, info: null };
 
@@ -402,7 +415,9 @@ describe('service > scope of the references held by nested objects and several k
 
       expect(json(await Flat.findById(_id).select('-_id -__v').lean())).toStrictEqual({
         details: { owner: BOB, pals: [BOB], note: null },
-        info: { kind: 'Linked', on: BOB, text: null },
+        info: {
+          _id: CAROL, kind: 'Linked', on: BOB, text: null,
+        },
       });
     });
 

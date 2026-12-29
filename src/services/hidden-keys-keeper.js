@@ -171,11 +171,12 @@ function withHiddenKeys(stored, served, given, path, context) {
       && !_.isEqual(sent[kindField] ?? null, stored[kindField] ?? null)));
   const kept = otherKind ? _.pick(stored, otherKind.sharedPaths(stored, sent)) : stored;
   if (sent === null) {
-    // Emptied whole, it keeps nothing but its kind and what the user may not see.
+    // Emptied whole, it keeps nothing but its id, its kind and what the user may not see.
+    const own = { ..._.pick(stored, '_id'), ...ofKind };
     const inEmptied = { ...context, isOwnField: () => false };
-    const emptied = _.mapValues(_.omit(stored, Object.keys(ofKind)), (value, name) => (
+    const emptied = _.mapValues(_.omit(stored, Object.keys(own)), (value, name) => (
       withHiddenKeys(value, served[name], null, `${path}.${name}`, inEmptied)));
-    return { ...ofKind, ...(context.isSavedAlone(path) ? emptied : _.omitBy(emptied, _.isNil)) };
+    return { ...own, ...(context.isSavedAlone(path) ? emptied : _.omitBy(emptied, _.isNil)) };
   }
   return {
     // Mongoose leaves a key out of an object whose kind it does not know.
@@ -268,7 +269,10 @@ export async function keepHiddenKeys(
     isSavedAlone: (path) => flattened.some((field) => `${field}.`.startsWith(`${path}.`)),
     isReadAsStored,
   };
-  return { ...changes, ...withNamedKeys(stored, served, changes, saved, context) };
+  const kept = withNamedKeys(stored, served, changes, saved, context);
+  // Left as stored, a value is not written again: one of its fields may not be valid any more.
+  return _.omitBy({ ...changes, ...kept }, (value, name) => (
+    saved.includes(name) && _.isEqual(value, valueAt(stored, name))));
 }
 
 /** Likewise for the changes to save on one element of a list, each attribute being saved alone. */
