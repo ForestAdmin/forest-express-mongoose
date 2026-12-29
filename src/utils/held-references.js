@@ -1,4 +1,5 @@
 import _ from 'lodash';
+import Interface from 'forest-express';
 import {
   getReferenceCollectionName, getReferencedModelName, isJoinedReference,
 } from './schema';
@@ -41,8 +42,14 @@ function typeOf({ constructor: Schema, options: { typeKey } }, type) {
     if (held.instance === 'Map' && held.options?.of && !elementTypeOf(held)) {
       const { of } = held.options;
       // Declared as a field of its own: a map refuses some options a list of maps lets through.
-      const value = _.isPlainObject(of) && !of[typeKey] ? new Schema(of, { typeKey }) : of;
-      mapValueTypes.set(held, new Schema({ value }, { typeKey }).path('value'));
+      try {
+        const value = _.isPlainObject(of) && !of[typeKey] ? new Schema(of, { typeKey }) : of;
+        mapValueTypes.set(held, new Schema({ value }, { typeKey }).path('value'));
+      } catch (error) {
+        // Mongoose reads such a list all the same. Kept as a value of any type, to warn once.
+        mapValueTypes.set(held, { instance: 'Mixed', options: {} });
+        Interface.logger.warn(`Cannot read what the maps of the field "${type.path}" hold, so the references in them are not restricted by the scopes: ${error.message}`);
+      }
     }
   }
   return type;

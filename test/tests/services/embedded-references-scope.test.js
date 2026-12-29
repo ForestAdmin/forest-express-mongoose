@@ -185,6 +185,10 @@ describe('service > scope of the references held by nested objects and several k
       name: String,
       crews: [{ type: Map, of: new Schema({ owner: { ...ref, select: false } }, withoutId) }],
     }), 'er_unselecteds');
+    // Mongoose lets a list of maps declare what it refuses in a map of its own.
+    mongoose.model('ErRefused', new Schema({
+      name: String, crews: [{ type: Map, of: { owner: ref, label: undefined } }],
+    }), 'er_refuseds');
     Flat.schema.path('info').discriminator('Linked', new Schema({ on: ref }, withoutId));
     Flat.schema.path('info').discriminator('Bare', new Schema({}, withoutId));
     Base = mongoose.model('ErBase', new Schema({
@@ -315,6 +319,24 @@ describe('service > scope of the references held by nested objects and several k
       const kept = await model.collection.findOne({ _id });
       expect(kept.name).toBe('two');
       expect(json(kept.crews)).toStrictEqual(json([crew]));
+    });
+
+    it.each([['a scope', true], ['no scope', false]])('reads and saves a list of maps whose values have no valid type, with %s', async (_scope, isScoped) => {
+      expect.assertions(3);
+      if (!isScoped) scopes = {};
+      const model = mongoose.model('ErRefused');
+      const crews = [{ a: { owner: BOB } }];
+      const { _id } = await model.create({ name: 'one' });
+      await model.collection.updateOne({ _id }, { $set: { crews: asIds(json(crews)) } });
+
+      const params = { timezone, recordId: String(_id) };
+      const record = await new ResourceGetter(model, params, user).perform();
+      await new ResourceUpdater(model, params, { name: 'two' }, user).perform();
+
+      expect(json(record).crews).toStrictEqual(json(crews));
+      const kept = await model.collection.findOne({ _id });
+      expect(kept.name).toBe('two');
+      expect(json(kept.crews)).toStrictEqual(json(crews));
     });
 
     // Mongoose does not cast what these maps hold.
