@@ -160,6 +160,7 @@ const otherKindIn = (stored, sent, path, { kindFieldsAt: fieldsAt }) => sent && 
  * by itself
  * @param {(path: string) => boolean} context.isSavedAlone whether a path left out is left as stored
  * @param {(path: string) => string[]} context.kindFieldsAt the fields telling the kind of an object
+ * @param {(path: string) => boolean} context.isMapEntry whether a map holds what is there
  * @param {Set<string>} context.scopedKeys where the record holds a key the user may not have been
  * served, though they may see it now
  * @param {(path: string) => object[]?} context.fieldsAt what the Forest schema declares there
@@ -169,8 +170,8 @@ function withHiddenKeys(stored, served, given, path, context) {
   if (context.isOwnField(path)) return given;
   const isShown = _.isEqual(stored, served);
   // A key left out of an object was not emptied, which null does: it may be shown since. Mongoose
-  // leaves out an object holding nothing else too.
-  if (isShown && given === undefined && (context.scopedKeys.has(path)
+  // leaves out an object holding nothing else too. Leaving an entry out of a map removes it.
+  if (isShown && given === undefined && !context.isMapEntry(path) && (context.scopedKeys.has(path)
     || holdsKeysAlone(stored, keysBeneath(context, path)))) return stored;
   if (isShown && (_.isNil(given) || !keysBeneath(context, path).length)) return given;
   // Mongoose saves a single value as a list of it.
@@ -275,6 +276,8 @@ const contextOf = async (model, stored, user, timezone) => ({
   isOwnField: () => false,
   isSavedAlone: () => false,
   kindFieldsAt: (path) => kindFieldsAt(model, path),
+  isMapEntry: (path) => typesAt(model, withoutPlaces(path.split('.').slice(0, -1).join('.')))
+    .some(({ instance }) => instance === 'Map'),
   scopedKeys: new Set(await scopedKeyPaths(model, stored, user, timezone)),
   fieldsAt: (path) => declaredFieldsAt(model, path),
   isReadAsStored: false,

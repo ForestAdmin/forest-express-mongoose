@@ -174,11 +174,12 @@ function keyOf(value, model, referencedKey, objectKeys) {
   return storedKey(valuesOf(value)[referencedKey], model, referencedKey);
 }
 
+const schemaOfModel = (model) => Interface.Schemas.schemas[utils.getModelName(model)];
+
 // The model of a related record: several may be declared there, and a document knows its own.
 const modelOf = (record, model) => (record.$__ && record.constructor.collection?.name
-  && record.constructor.collection.name !== model.collection.name ? record.constructor : model);
-
-const schemaOfModel = (model) => Interface.Schemas.schemas[utils.getModelName(model)];
+  && record.constructor.collection.name !== model.collection.name
+  && schemaOfModel(record.constructor) ? record.constructor : model);
 
 /**
  * @param {object} [options]
@@ -365,7 +366,9 @@ export async function isScopedKey(model, path, user, timezone, { isWithin = fals
  */
 export async function isScopedSort(model, field, user, timezone) {
   const path = Flattener.unflattenFieldName(field);
-  if (model.schema.path(path.split('.')[0])?.options.ref) return false;
+  const isRelation = schemaOfModel(model)?.fields.filter(utils.isToOneReference)
+    .some((relation) => relation.field === path.split('.')[0]);
+  if (isRelation) return false;
   return isScopedKey(model, path, user, timezone, { isWithin: true });
 }
 

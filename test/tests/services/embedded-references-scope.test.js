@@ -130,7 +130,9 @@ describe('service > scope of the references held by nested objects and several k
     mongoose.model('ErCode', new Schema({ _id: String, open: Boolean }), 'er_codes');
     mongoose.model('ErTag', new Schema({ _id: String }), 'er_tags');
     mongoose.model('ErNumber', new Schema({ _id: Number, open: Boolean }), 'er_numbers');
-    mongoose.model('ErMaker', new Schema({ open: Boolean, boss: ref, meta: { boss: ref } }), 'er_makers');
+    mongoose.model('ErMaker', new Schema({
+      open: Boolean, boss: ref, meta: { boss: ref, owner: ref },
+    }), 'er_makers');
     mongoose.model('ErRank', new Schema({ _id: Number }), 'er_ranks');
     mongoose.model('ErDay', new Schema({ _id: Date, open: Boolean }), 'er_days');
     mongoose.model('ErPair', new Schema({ _id: Schema.Types.Mixed, open: Boolean }), 'er_pairs');
@@ -588,7 +590,7 @@ describe('service > scope of the references held by nested objects and several k
     });
 
     it.each([
-      ['an empty list', [], { boss: BOB, peer: CAROL }],
+      ['an empty list', [], { boss: BOB }],
       ['a list of its entries', [['peer', DAVE]], { boss: BOB, peer: DAVE }],
     ])('keeps the hidden key of a map sent as %s', async (_name, roles, expected) => {
       expect.assertions(1);
@@ -597,6 +599,19 @@ describe('service > scope of the references held by nested objects and several k
       await save({ roles });
 
       expect(await storedAt('roles')).toStrictEqual(expected);
+    });
+
+    it('removes an entry left out of a map, and one that holds a visible key alone', async () => {
+      expect.assertions(2);
+      await setAlice({
+        roles: { boss: CAROL, peer: DAVE },
+        spots: { desk: { kind: 'Owned', target: CAROL }, door: { kind: 'Owned', target: DAVE } },
+      });
+
+      await save({ roles: { peer: DAVE }, spots: { door: { kind: 'Owned', target: DAVE } } });
+
+      expect(await storedAt('roles')).toStrictEqual({ peer: DAVE });
+      expect(await storedAt('spots')).toStrictEqual({ door: { kind: 'Owned', target: DAVE } });
     });
 
     it('follows an element whose id, a number, is sent back as a text', async () => {
@@ -1092,6 +1107,22 @@ describe('service > scope of the references held by nested objects and several k
       expect(JSON.stringify(copy)).not.toContain(BOB);
     });
 
+    it('hides them too when that collection is not one of the project', async () => {
+      expect.assertions(1);
+      const { ErMaker: schema, ...others } = Interface.Schemas.schemas;
+      Interface.Schemas.schemas = others;
+      scopes = { ErClient: scopes.ErClient };
+      Base.schema.path('made').options.ref = 'ErClient';
+      await mongoose.model('ErMaker').create({ _id: DAVE, open: true, meta: { owner: BOB } });
+      await mongoose.model('ErCar').updateOne({ _id: LINE }, { made: DAVE });
+      const car = await mongoose.model('ErCar').findById(LINE).populate('made');
+
+      const [copy] = await redactCopies(Base, [car], user, { timezone });
+      Interface.Schemas.schemas.ErMaker = schema;
+
+      expect(JSON.stringify(copy)).not.toContain(BOB);
+    });
+
     it('serves the plain value that a record of no kind holds there', async () => {
       expect.assertions(1);
       const [{ _id }] = await Base.create([{ word: 'plain', tag: CAROL }]);
@@ -1555,13 +1586,21 @@ describe('service > scope of the references held by nested objects and several k
     };
 
     it('leaves out a sort on a key, or on what holds one, of a collection with a scope', async () => {
-      expect.assertions(5);
+      expect.assertions(6);
       const unsorted = await namesSortedBy();
       await Client.updateOne({ _id: CAROL }, { 'meta.owner': BOB, 'sub.extra.owner': BOB });
 
       expect(await namesSortedBy('-meta')).toStrictEqual(unsorted);
       expect(await namesSortedBy('-sub')).toStrictEqual(unsorted);
       expect(await namesSortedBy('-meta.owner')).toStrictEqual(unsorted);
+
+      const { options } = Client.schema.path('friends');
+      options.ref = 'ErClient';
+      await Client.updateOne({ _id: CAROL }, { friends: [BOB] });
+
+      expect(await namesSortedBy('-friends')).toStrictEqual(unsorted);
+
+      delete options.ref;
 
       scopes = { ErClient: null };
       jest.spyOn(Interface.scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false);
