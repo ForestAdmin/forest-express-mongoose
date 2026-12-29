@@ -587,6 +587,15 @@ describe('service > scope of the references held by nested objects and several k
       expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([EVE, BOB]);
     });
 
+    it('follows an element whose id, a number, is sent back as a text', async () => {
+      expect.assertions(1);
+      await setAlice({ parts: [{ _id: 7, owner: BOB }, { _id: 8, owner: EVE }] });
+
+      await save({ parts: [{ _id: '8' }, { _id: '7' }] });
+
+      expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([EVE, BOB]);
+    });
+
     it.each([
       ['a list', (row) => ({ events: [row] }), (row) => saveRow('events', '0', row), ({ events }) => events[0]],
       ['a map', (row) => ({ spots: { desk: row } }), (row) => save({ spots: { desk: row } }), ({ spots }) => spots.desk],

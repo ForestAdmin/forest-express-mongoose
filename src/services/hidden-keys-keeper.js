@@ -111,6 +111,10 @@ function pairElements(path, stored, served, sent, context) {
   const idOf = (element) => (hasId(element) ? JSON.stringify(element._id) : '');
   const servedById = _.groupBy([...served.keys()], (index) => idOf(served[index]));
   const placeById = new Map([...sent.keys()].reverse().map((at) => [idOf(sent[at]), at]));
+  // Or as the text of a number, which mongoose casts.
+  const textOf = (id) => id.replace(/^"(.*)"$/, '$1');
+  const placeByText = new Map([...placeById].filter(([id]) => id && !servedById[id])
+    .map(([id, at]) => [textOf(id), at]));
   const hasIds = !sent.length || sent.some(hasId);
 
   const pairs = new Map();
@@ -119,7 +123,8 @@ function pairElements(path, stored, served, sent, context) {
     const id = idOf(served[index]);
     if (!hasIds || !id || servedById[id].length > 1) return true;
     // A copy of an element is another one.
-    if (placeById.has(id)) pairs.set(placeById.get(id), index);
+    const at = placeById.get(id) ?? placeByText.get(textOf(id));
+    if (at !== undefined) pairs.set(at, index);
     return false;
   });
   const hidden = unknown.flatMap((index) => hiddenValues(stored[index], served[index]));
