@@ -54,11 +54,15 @@ export function referencesBeneath(type, seen = new Set()) {
   ].flatMap((held) => referencesBeneath(held, seen)));
 }
 
+// The schema of the objects a path holds, in a list of lists too.
+const heldSchemaOf = (type) => type?.schema
+  ?? (type?.instance === 'Array' ? heldSchemaOf(type.caster) : undefined);
+
 // What `read` finds in the objects embedded along a path, whose schemas a path may go into.
 function inEmbedded(schema, path, read) {
   const names = path.split('.');
   return names.slice(1).flatMap((_name, index) => {
-    const embedded = schema?.path?.(names.slice(0, index + 1).join('.'))?.schema;
+    const embedded = heldSchemaOf(schema?.path?.(names.slice(0, index + 1).join('.')));
     const rest = names.slice(index + 1).join('.').replace(/^\d+\./, '');
     return embedded ? [embedded, ...kindsOf(embedded)].flatMap((kind) => read(kind, rest)) : [];
   });

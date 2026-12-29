@@ -151,7 +151,9 @@ describe('service > scope of the references held by nested objects and several k
     }), 'er_orders');
     mongoose.model('ErSeat', new Schema({ _id: { client: ref, rank: Number, code } }), 'er_seats');
     Flat = mongoose.model('ErFlat', new Schema({
-      details: { owner: ref, pals: [ref], note: String },
+      details: {
+        owner: ref, pals: [ref], note: String, bosses: { type: Map, of: Schema.Types.ObjectId, ref: 'ErClient' },
+      },
       info: new Schema({ text: String }, { discriminatorKey: 'kind' }),
       other: {
         owner: ref,
@@ -499,6 +501,16 @@ describe('service > scope of the references held by nested objects and several k
       await save({ 'lines.$[].quantity': 5 });
 
       expect(await storedAt('lines')).toMatchObject([{ owner: BOB, quantity: 5 }]);
+    });
+
+    it('saves a plain field of every row of a list of lists by its path', async () => {
+      expect.assertions(2);
+      await setAlice({ matrix: [[{ owner: BOB, label: 'a' }]] });
+
+      await save({ 'matrix.$[].$[].label': 'z' });
+
+      expect(await storedAt('matrix')).toStrictEqual([[{ owner: BOB, label: 'z' }]]);
+      expect(await refusal({ 'matrix.$[].$[].owner': null })).toContain(REFUSED);
     });
 
     it('keeps the hidden keys of a list of lists saved by its places', async () => {
@@ -1804,6 +1816,24 @@ describe('service > scope of the references held by nested objects and several k
         .toStrictEqual(expected);
     });
 
+    it.each(['roles', 'roles.boss'])('leaves out a sort on a map of keys: %s', async (field) => {
+      expect.assertions(1);
+      await Client.updateOne({ _id: ALICE }, { roles: { boss: EVE } });
+      await Client.updateOne({ _id: CAROL }, { roles: { boss: BOB } });
+
+      expect(await namesSortedBy(field)).toStrictEqual(await namesSortedBy(`-${field}`));
+    });
+
+    it('leaves out a sort on a flattened map of keys', async () => {
+      expect.assertions(1);
+      await Flat.create([BOB, EVE].map((boss) => ({ details: { bosses: { boss } } })));
+      const sorted = async (sort) => json((await new ResourcesGetter(
+        Flat, null, { timezone, sort, page: { number: 1, size: 15 } }, user,
+      ).perform())[0].map(({ _id }) => _id));
+
+      expect(await sorted('details@@@bosses')).toStrictEqual(await sorted('-details@@@bosses'));
+    });
+
     it('leaves out a sort on a key, or on what holds one, of a collection with a scope', async () => {
       expect.assertions(6);
       const unsorted = await namesSortedBy();
@@ -1874,6 +1904,15 @@ describe('service > scope of the references held by nested objects and several k
     ])('refuses %s adding up or grouping by those of a collection with a scope', async (_name, Getter, params) => {
       expect.assertions(1);
       await expect(chart(Getter, params)).rejects.toMatchObject(refused);
+    });
+
+    it('adds up a field named through a variable when no key is hidden there', async () => {
+      expect.assertions(2);
+      await setAlice({ age: 30 });
+      const params = { aggregateFieldName: '$ROOT.age' };
+
+      expect((await chart(ValueStatGetter, params)).value.countCurrent).toBe(30);
+      expect((await chart(ValueStatGetter, { aggregateFieldName: '$CURRENT.age' })).value.countCurrent).toBe(30);
     });
 
     it('refuses a pie of a part of keys, or adding up the keys of related records', async () => {

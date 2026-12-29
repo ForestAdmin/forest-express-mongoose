@@ -5,7 +5,7 @@ import Flattener from './flattener';
 import { redactCopies, scopedKeyPaths } from './related-record-scopes';
 import utils from '../utils/schema';
 import {
-  kindFieldsAt, referencesBeneath, referencesWithin, typesAt, typesBeneath,
+  kindFieldsAt, referencesBeneath, typesAt, typesBeneath,
 } from '../utils/held-references';
 import { valueAt } from '../utils/mongoose-document';
 import { isDatabaseError, isDuplicateKey, isRefusedSave } from './errors';
@@ -298,11 +298,9 @@ export async function keepHiddenKeys(
   const names = Object.keys(changes).filter((name) => {
     const path = withoutPlaces(name);
     const [field, ...holder] = name.split('.').reverse();
-    const types = [...typesAt(model, path), ...typesBeneath(model, path)];
     return changes[name] !== undefined
-      && (types.some((type) => referencesBeneath(type).length)
-        // No type is found through a list of lists.
-        || (!types.length && referencesWithin(model, path.split('.')[0]).length > 0)
+      && ([...typesAt(model, path), ...typesBeneath(model, path)]
+        .some((type) => referencesBeneath(type).length)
         || (holder.length > 0 && kindFieldsAt(model, holder.reverse().join('.')).includes(field)));
   });
   const fields = Interface.Schemas.schemas[utils.getModelName(model)]?.fields ?? [];

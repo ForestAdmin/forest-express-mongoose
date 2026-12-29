@@ -10,7 +10,7 @@ import {
   copyObject, isInMap, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
 import {
-  heldReferences, listsAlong, referencesAlong, referencesInValue, referencesWithin,
+  heldReferences, listsAlong, referencesAlong, referencesInValue, referencesWithin, typesAt,
 } from '../utils/held-references';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
@@ -362,21 +362,25 @@ export async function isScopedKey(model, path, user, timezone, { isWithin = fals
 
 /**
  * Whether sorting on a field would tell, by the order of the records, a key held by an object or a
- * list that the user may not see. A field that is a relation itself is sorted on.
+ * list that the user may not see. A field that is a relation itself is sorted on, which a map
+ * declaring a reference is not.
  */
 export async function isScopedSort(model, field, user, timezone) {
   const path = Flattener.unflattenFieldName(field);
   const isRelation = schemaOfModel(model)?.fields.filter(utils.isToOneReference)
-    .some((relation) => `${path}.`.startsWith(`${Flattener.unflattenFieldName(relation.field)}.`));
+    .map((relation) => Flattener.unflattenFieldName(relation.field))
+    .some((name) => `${path}.`.startsWith(`${name}.`)
+      && !typesAt(model, name).some(({ instance }) => instance === 'Map'));
   if (isRelation) return false;
   return isScopedKey(model, path, user, timezone, { isWithin: true });
 }
 
 /** Refuses a chart computed from keys the user may not see. */
 export async function refuseHiddenKeys(model, paths, user, timezone) {
-  // A name opening with a variable of MongoDB is no field.
-  const areScoped = await Promise.all(_.compact(paths).map((path) => path.startsWith('$')
-    || isScopedKey(model, Flattener.unflattenFieldName(path), user, timezone)));
+  // MongoDB reads a field through these variables too.
+  const areScoped = await Promise.all(_.compact(paths)
+    .map((path) => Flattener.unflattenFieldName(path).replace(/^\$(ROOT|CURRENT)\./, ''))
+    .map((path) => isScopedKey(model, path, user, timezone)));
   if (areScoped.some(Boolean)) {
     throw createError(400, 'This chart cannot be shown, because it is computed from data you may '
       + 'not be allowed to see.');
