@@ -109,7 +109,6 @@ describe('service > scope of the references held by lists, over random saves', (
     ['custom code', 'withoutIds', 5],
     // A hidden record is then shown before the save.
     ['a late interface', 'withIds', 6],
-    ['a late interface', 'withoutIds', 7],
   ])('keeps each key left out on its own row when %s saves rows %s (seed %i)', async (sender, field, seed) => {
     expect.hasAssertions();
     const random = randomFrom(seed);

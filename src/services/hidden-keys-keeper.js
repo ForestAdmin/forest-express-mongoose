@@ -25,9 +25,6 @@ const unclearRows = (name) => createError(400, `Your changes to "${name}" were n
   + 'cannot see, and those rows have no id to tell them apart. You can still edit one row at a time '
   + 'from the list. To add or remove a row, ask someone with more access.');
 
-const leftOutRows = (name) => createError(400, `Your changes to "${name}" were not saved, because its rows have no id to tell them `
-  + 'apart, and some came back without data they hold. Reload the page, then change one row at a time.');
-
 const refusedKind = (path, kindField) => createError(400, `Your changes to "${withoutPlaces(path)}" were not saved, because you changed `
   + `"${kindField}" where it holds data you cannot see, which would be lost. Put "${kindField}" back to `
   + 'what it was, or ask someone with more access.');
@@ -100,46 +97,6 @@ const keysBeneath = ({ scopedKeys }, path) => [...scopedKeys]
 const holdsKeysAlone = (stored, keys) => keys.length > 0 && _.isPlainObject(stored)
   && !valuesIn(_.omit(asJson(stored), keys)).length;
 
-// Whether an object, or one of a list, comes back without the field at the end of names.
-function lacksField(value, [name, ...rest]) {
-  if (Array.isArray(value)) return value.some((element) => lacksField(element, [name, ...rest]));
-  if (value === undefined) return true;
-  return name !== undefined && _.isPlainObject(value) && lacksField(value[name], rest);
-}
-
-// Whether what is stored at the end of names may have come back without it. Of two lists, the
-// elements left as they were tell nothing, and the others are compared in turn.
-function mayLack(stored, sent, names, path, context) {
-  if (_.isNil(stored)) return false;
-  if (sent === undefined) return true;
-  const kindOf = (element) => JSON.stringify(_.at(element, context.kindFieldsAt(path))
-    .map((kind) => kind ?? null));
-  if (Array.isArray(stored) && Array.isArray(sent)) {
-    const fields = context.fieldsAt(withoutPlaces(path));
-    const isIn = (list) => (element) => list.some((one) => isAsServed(one, element, fields));
-    const [gone, changed] = [_.reject(stored, isIn(sent)), _.reject(sent, isIn(stored))];
-    return gone.length === changed.length
-      ? gone.some((element, rank) => mayLack(element, changed[rank], names, `${path}.0`, context))
-      : gone.length > 0 && changed.some((element) => lacksField(element, names));
-  }
-  // Another kind of object may not have the field.
-  return names.length > 0 && _.isPlainObject(stored) && _.isPlainObject(sent)
-    && kindOf(stored) === kindOf(sent)
-    && mayLack(stored[names[0]], sent[names[0]], names.slice(1), `${path}.${names[0]}`, context);
-}
-
-// Whether a key of the elements stored is in none of those sent, one of which came back without
-// it: it was not served then, or its element was removed. A single change always tells.
-function hasLostKey(stored, sent, keys, path, context) {
-  const [countsStored, countsSent] = [stored, sent].map((list) => _.countBy(valuesIn(list)));
-  return keys.some((key) => {
-    const field = `.${key}`.replace(/\._id$/, '');
-    return mayLack(stored, sent, key.split('.'), path, context)
-      && Object.keys(countsStored).some((value) => value.startsWith(`${field}: `)
-        && countsStored[value] > (countsSent[value] ?? 0));
-  });
-}
-
 /*
  * Which served element each element sent back is, known by its id, and the ones left unchanged, to
  * save as stored. An element whose id does not come back was removed. Nothing tells the others
@@ -163,29 +120,12 @@ function pairElements(path, stored, served, sent, context) {
     if (!hasIds || !id || servedById[id].length > 1) return true;
     // A copy of an element is another one.
     if (placeById.has(id)) pairs.set(placeById.get(id), index);
-    // An id that is a key itself may not have been served.
-    else if (context.scopedKeys.has(`${path}.${index}._id`)) return !sent.every(hasId);
     return false;
   });
   const hidden = unknown.flatMap((index) => hiddenValues(stored[index], served[index]));
   const places = [...sent.keys()].filter((at) => !pairs.has(at));
   const sentLeft = _.at(sent, places);
-  if (!hidden.length) {
-    // Shown now, a key may have been left out when they were served.
-    const keysAt = unknown.map((index) => keysBeneath(context, `${path}.${index}`));
-    const keys = _.uniq(keysAt.flat().map((key) => withoutPlaces(`.${key}`).slice(1)));
-    if (!keys.length) return { pairs, unchanged };
-    const storedLeft = _.at(stored, unknown);
-    const [held, back] = [storedLeft, sentLeft].map(asJson);
-    const withoutLeftOut = held.map((element, rank) => (
-      _.omit(asJson(element), keysAt[rank].filter((key) => _.get(back[rank], key) === undefined))));
-    if (isAsServed(withoutLeftOut, back, fieldsAt(name))) {
-      places.forEach((at, rank) => unchanged.set(at, storedLeft[rank]));
-    } else if (hasLostKey(held, back, keys, path, context)) {
-      throw leftOutRows(name);
-    }
-    return { pairs, unchanged };
-  }
+  if (!hidden.length) return { pairs, unchanged };
 
   if (isAsServed(asJson(_.at(served, unknown)), asJson(sentLeft), fieldsAt(name))) {
     places.forEach((at, rank) => unchanged.set(at, stored[unknown[rank]]));

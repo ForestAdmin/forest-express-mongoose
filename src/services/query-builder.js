@@ -6,7 +6,7 @@ import SearchBuilder from './search-builder';
 import FiltersParser from './filters-parser';
 import ProjectionBuilder from './projection-builder';
 import Flattener from './flattener';
-import { isScopedKey } from './related-record-scopes';
+import { isScopedSort } from './related-record-scopes';
 
 class QueryBuilder {
   constructor(model, params, opts, user) {
@@ -121,10 +121,7 @@ class QueryBuilder {
   async addSortToQuery(jsonQuery) {
     const chunks = this._getSortChunks();
     const isLeftOut = await Promise.all(chunks.map(({ field, association }) => (
-      isScopedKey(
-        this._model, Flattener.unflattenFieldName(association ?? field), this._user,
-        this._params.timezone, { isWithin: true },
-      ))));
+      isScopedSort(this._model, association ?? field, this._user, this._params.timezone))));
     const sort = {};
 
     chunks.filter((_chunk, index) => !isLeftOut[index]).forEach(({ field, order, association }) => {

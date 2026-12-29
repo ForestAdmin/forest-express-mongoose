@@ -359,6 +359,16 @@ export async function isScopedKey(model, path, user, timezone, { isWithin = fals
   return beyond.some(Boolean);
 }
 
+/**
+ * Whether sorting on a field would tell, by the order of the records, a key held by an object or a
+ * list that the user may not see. A field that is a relation itself is sorted on.
+ */
+export async function isScopedSort(model, field, user, timezone) {
+  const path = Flattener.unflattenFieldName(field);
+  if (model.schema.path(path.split('.')[0])?.options.ref) return false;
+  return isScopedKey(model, path, user, timezone, { isWithin: true });
+}
+
 /** Refuses a chart computed from keys the user may not see. */
 export async function refuseHiddenKeys(model, paths, user, timezone) {
   const areScoped = await Promise.all(_.compact(paths)

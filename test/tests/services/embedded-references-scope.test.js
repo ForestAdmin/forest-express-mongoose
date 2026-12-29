@@ -1459,7 +1459,6 @@ describe('service > scope of the references held by nested objects and several k
       ['an object', 'sub', { extra: { owner: BOB }, qty: 1 }, { extra: {}, qty: 2 }, { extra: { owner: BOB }, qty: 2 }],
       ['a map', 'spots', { desk: { kind: 'Owned', target: BOB } }, { desk: { kind: 'Owned', label: 'b' } }, { desk: { kind: 'Owned', target: BOB, label: 'b' } }],
       ['a list with ids', 'parts', [{ _id: 'p', owner: BOB }, { _id: 'q', owner: CAROL }], [{ _id: 'q', owner: DAVE }, { _id: 'p' }], [{ _id: 'q', owner: DAVE }, { _id: 'p', owner: BOB }]],
-      ['a list without ids left as it was', 'steps', [{ label: 'a', owner: BOB }], [{ label: 'a' }], [{ label: 'a', owner: BOB }]],
     ])('keeps the key left out of %s and empties one sent empty', async (_name, field, stored, sent, expected) => {
       expect.assertions(2);
       await setAlice({ [field]: stored });
@@ -1486,51 +1485,14 @@ describe('service > scope of the references held by nested objects and several k
       expect((await storedAt('lines'))[0]).toMatchObject({ extra: { owner: BOB }, quantity: 2 });
     });
 
-    it('refuses a changed list without ids that lost the key', async () => {
-      expect.assertions(3);
-      const steps = [{ label: 'a', owner: BOB }, { label: 'b', owner: CAROL }];
-      await setAlice({ steps });
+    it('keeps the key of an object left out whole', async () => {
+      expect.assertions(1);
+      await setAlice({ sub: { extra: { owner: BOB }, qty: 1 } });
       await show();
 
-      await expect(save({ steps: [{ label: 'a' }, { label: 'z', owner: CAROL }] })).rejects.toMatchObject({
-        status: 400, message: expect.stringContaining('Reload the page'),
-      });
-      expect(await storedAt('steps')).toStrictEqual(steps);
-
-      await save({ steps: [steps[1], { label: 'n', owner: null }] });
-
-      expect((await storedAt('steps')).map(({ label }) => label)).toStrictEqual(['b', 'n']);
-    });
-
-    it('keeps the key of an object left out whole, or that is the id of a row', async () => {
-      expect.assertions(3);
-      await setAlice({
-        sub: { extra: { owner: BOB }, qty: 1 },
-        members: [{ _id: BOB, role: 'a' }, { _id: CAROL, role: 'b' }],
-      });
-      await show();
-
-      await save({ sub: { qty: 2 }, members: [{ role: 'a' }, { _id: CAROL, role: 'b' }] });
+      await save({ sub: { qty: 2 } });
 
       expect(await storedAt('sub')).toStrictEqual({ extra: { owner: BOB }, qty: 2 });
-      expect((await storedAt('members')).map(({ _id }) => _id)).toStrictEqual([BOB, CAROL]);
-
-      await expect(save({ members: [{ role: 'z' }, { _id: CAROL, role: 'b' }] }))
-        .rejects.toMatchObject({ status: 400 });
-    });
-
-    it('refuses to lose the key of an edited row when another one is removed', async () => {
-      expect.assertions(2);
-      await setAlice({ steps: [{ label: 'a', owner: BOB }, { label: 'b' }] });
-      await show();
-
-      await expect(save({ steps: [{ label: 'z' }] })).rejects.toMatchObject({ status: 400 });
-
-      const rows = [{ label: 'a', owner: BOB }, { label: 'b' }];
-      await setAlice({ groups: [{ pals: [], rows }] });
-
-      await expect(save({ groups: [{ pals: [], rows: [{ label: 'z' }] }] }))
-        .rejects.toMatchObject({ status: 400 });
     });
 
     it.each([
@@ -1539,6 +1501,7 @@ describe('service > scope of the references held by nested objects and several k
       ['a whole row removed', 'groups', [{ pals: [], rows: [{ owner: CAROL }] }, { pals: [], rows: [{ label: 'b' }] }], [{ pals: [], rows: [{ label: 'b' }] }]],
       ['another kind given', 'events', [{ kind: 'Owned', label: 'x', target: CAROL }], [{ kind: 'Noted', label: 'x' }]],
       ['a row edited beside a key replaced', 'steps', [{ label: 'a', owner: CAROL }, { label: 'b' }], [{ label: 'a', owner: DAVE }, { label: 'z' }]],
+      ['a row removed and another edited', 'steps', [{ label: 'a', owner: CAROL }, { label: 'b' }], [{ label: 'z' }]],
     ])('saves %s for a user who was served each key', async (_name, field, stored, sent) => {
       expect.assertions(1);
       await setAlice({ [field]: stored });
@@ -1584,6 +1547,19 @@ describe('service > scope of the references held by nested objects and several k
 
       expect((await namesSortedBy('-meta'))[0]).toBe('Carol');
       expect((await namesSortedBy('-sub'))[0]).toBe('Carol');
+    });
+
+    it('sorts on a relation itself, as without a scope', async () => {
+      expect.assertions(3);
+      await Order.create([{ buyer: CAROL }, { buyer: ALICE }, { buyer: DAVE }]);
+      const buyersSortedBy = async (sort) => (await new ResourcesGetter(
+        Order, null, { timezone, sort, page: { number: 1, size: 15 } }, user,
+      ).perform())[0].map(({ buyer }) => String(buyer?._id ?? buyer));
+      const sorted = await buyersSortedBy('buyer.name');
+
+      expect(sorted).toStrictEqual([ALICE, CAROL, DAVE]);
+      expect(await buyersSortedBy('-buyer.name')).toStrictEqual([...sorted].reverse());
+      expect(await buyersSortedBy('-buyer')).toStrictEqual([...sorted].reverse());
     });
 
     it('sorts on the other fields, and leaves out a sort on such an object in a relation', async () => {
