@@ -206,7 +206,7 @@ describe('service > query-builder', () => {
 
   describe('addSortToQuery function', () => {
     describe('on basic field', () => {
-      it('should add the sort correctly', () => {
+      it('should add the sort correctly', async () => {
         expect.assertions(1);
         const queryBuilder = new QueryBuilder(TreeModel, {
           timezone: 'Europe/Paris',
@@ -216,13 +216,13 @@ describe('service > query-builder', () => {
           $sort: { age: 1 },
         };
         const jsonQuery = [];
-        queryBuilder.addSortToQuery(jsonQuery);
+        await queryBuilder.addSortToQuery(jsonQuery);
         expect(jsonQuery[0])
           .toStrictEqual(expectedSort);
       });
     });
     describe('on flattened field', () => {
-      it('should unflatten the field and add the sort correctly', () => {
+      it('should unflatten the field and add the sort correctly', async () => {
         expect.assertions(1);
         const queryBuilder = new QueryBuilder(TreeModel, {
           timezone: 'Europe/Paris',
@@ -232,20 +232,20 @@ describe('service > query-builder', () => {
           $sort: { 'some.flattened.field': -1 },
         };
         const jsonQuery = [];
-        queryBuilder.addSortToQuery(jsonQuery);
+        await queryBuilder.addSortToQuery(jsonQuery);
         expect(jsonQuery[0])
           .toStrictEqual(expectedSort);
       });
     });
     describe('on several comma-separated fields', () => {
-      it('should sort on each field in turn, each with its own direction', () => {
+      it('should sort on each field in turn, each with its own direction', async () => {
         expect.assertions(2);
         const queryBuilder = new QueryBuilder(TreeModel, {
           timezone: 'Europe/Paris',
           sort: `-age,some${FLATTEN_SEPARATOR}flattened${FLATTEN_SEPARATOR}field,-name`,
         }, options);
         const jsonQuery = [];
-        queryBuilder.addSortToQuery(jsonQuery);
+        await queryBuilder.addSortToQuery(jsonQuery);
         expect(jsonQuery).toStrictEqual([
           { $sort: { age: -1, 'some.flattened.field': 1, name: -1 } },
         ]);

@@ -1,5 +1,6 @@
 import _ from 'lodash';
 import Interface from 'forest-express';
+import createError from 'http-errors';
 import utils from '../utils/schema';
 import Flattener from './flattener';
 import FiltersParser from './filters-parser';
@@ -8,7 +9,9 @@ import { castKey, isBinary, textOf } from '../utils/key-text';
 import {
   copyObject, isInMap, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
-import { heldReferences, listsAlong, referencesInValue } from '../utils/held-references';
+import {
+  heldReferences, listsAlong, referencesAlong, referencesInValue, referencesWithin,
+} from '../utils/held-references';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
 
@@ -127,10 +130,10 @@ function emptyPath(record, path, shown) {
   }
   // An immutable reference keeps its loaded value on a saved document unless told otherwise. A map
   // declaring the reference itself fails to set one.
-  if (typeof record.set === 'function' && !isInMap(record, path)) record.set(path, null, { overwriteImmutable: true });
-  else storeAt(record, path, null);
+  if (typeof record.set === 'function' && !isInMap(record, path)) record.set(path, shown, { overwriteImmutable: true });
+  else storeAt(record, path, shown);
   // Mongoose records the error of a setter that does not accept null, and keeps the value.
-  if (!_.isNil(valueAt(record, path))) storeAt(record, path, null);
+  if (!_.isNil(valueAt(record, path))) storeAt(record, path, shown);
 }
 
 // Whether the keys of a model may be objects, so that an object with no key may be one itself.
@@ -177,7 +180,9 @@ const schemaOfModel = (model) => Interface.Schemas.schemas[utils.getModelName(mo
  * @param {object} [options]
  * @param {number} [options.depth] how many related records deep to go: the getters load one
  * @param {(record: object, path: string, shown: ?any[]) => void} [options.hide] what to do with a
- * path to empty, or with the list at that path, of which `shown` is what the user may see
+ * path to empty, or with the list at that path, of which `shown` is what the user may see. It is
+ * undefined where the key is left out of the object holding it: a save then tells a key the user
+ * was not served from one they emptied
  * @param {Set<object>} [options.seen] the records already checked, since loaded ones may loop
  * @param {(record: object) => object[]} [options.find] where a record holds references
  */
@@ -247,8 +252,12 @@ async function redactLoadedRecords(
       relatedModel, joined, user, timezone, { depth: depth - 1, hide, seen },
     );
   }));
-  hiddenAt.forEach((paths, record) => paths.forEach(({ isList, values, indexes }, path) => {
-    hide(record, path, isList ? values.filter((_value, index) => !indexes.has(index)) : null);
+  hiddenAt.forEach((paths, record) => paths.forEach(({
+    isList, isDeclared, values, indexes,
+  }, path) => {
+    // A field by itself is saved alone, when the user changes it.
+    const emptied = isDeclared || !path.includes('.') ? null : undefined;
+    hide(record, path, isList ? values.filter((_value, index) => !indexes.has(index)) : emptied);
   }));
 }
 
@@ -274,7 +283,7 @@ export async function redactSlices(model, path, lists, slices, user, timezone) {
   await redactLoadedRecords(model, holders, user, timezone, {
     find: (holder) => referencesInValue(model, schemaOfModel(model), path, 'value', holder),
     hide: (record, heldPath, shown) => {
-      emptyPath(record, heldPath, shown);
+      emptyPath(record, heldPath, shown ?? null);
       redacted.add(record);
     },
   });
@@ -311,6 +320,53 @@ export async function redactSlices(model, path, lists, slices, user, timezone) {
 export default async function redactRelatedRecords(model, records, user, timezone) {
   await redactLoadedRecords(model, records, user, timezone);
   return records;
+}
+
+async function referencesUnderScope(model, references, user, timezone) {
+  const options = { Mongoose: model.base, connections: model.base.connections };
+  const scopes = await Promise.all(references.map((reference) => (
+    FiltersParser.relatedScopeCondition({ reference }, user, timezone, options))));
+  return references.filter((_reference, index) => scopes[index]);
+}
+
+/** Whether what a path of the model holds is, or is a part of, a key the user may not see. */
+export async function isScopedKey(model, path, user, timezone, { isWithin = false } = {}) {
+  if (!user || !path || !model) return false;
+  const references = _.uniq([
+    ...referencesAlong(model, schemaOfModel(model), path),
+    ...(isWithin ? referencesWithin(model, path) : []),
+  ]);
+  if ((await referencesUnderScope(model, references, user, timezone)).length) return true;
+
+  // A path may go through a related record, once joined.
+  const options = { Mongoose: model.base, connections: model.base.connections };
+  const names = path.split('.');
+  const beyond = await Promise.all(names.slice(1).flatMap((_name, index) => (
+    referencesAlong(model, schemaOfModel(model), names.slice(0, index + 1).join('.'))
+      .map((reference) => isScopedKey(
+        utils.getReferenceModel(options, reference), names.slice(index + 1).join('.'), user,
+        timezone, { isWithin },
+      )))));
+  return beyond.some(Boolean);
+}
+
+/** Refuses a chart computed from keys the user may not see. */
+export async function refuseHiddenKeys(model, paths, user, timezone) {
+  const areScoped = await Promise.all(_.compact(paths)
+    .map((path) => isScopedKey(model, Flattener.unflattenFieldName(path), user, timezone)));
+  if (areScoped.some(Boolean)) {
+    throw createError(400, 'This chart cannot be shown, because it is computed from data you may '
+      + 'not be allowed to see.');
+  }
+}
+
+/** The paths of a record holding one key each, of collections that have a scope for the user. */
+export async function scopedKeyPaths(model, record, user, timezone) {
+  const places = heldReferences(model, schemaOfModel(model), record)
+    .filter(({ isList }) => !isList);
+  const references = _.uniq(_.map(places, 'reference'));
+  const scoped = await referencesUnderScope(model, references, user, timezone);
+  return _.uniq(_.map(places.filter(({ reference }) => scoped.includes(reference)), 'path'));
 }
 
 /** Where a record holds related records loaded, less those hidden. */

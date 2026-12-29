@@ -5,7 +5,7 @@ import getScopedParams from '../utils/scopes';
 import FiltersParser from './filters-parser';
 import SearchBuilder from './search-builder';
 import Flattener from './flattener';
-import redactRelatedRecords from './related-record-scopes';
+import redactRelatedRecords, { isScopedKey } from './related-record-scopes';
 
 const OBJECTID_REGEXP = /^[0-9a-fA-F]{24}$/;
 
@@ -108,6 +108,15 @@ class HasManyGetter {
     if (this._params.sort && (this._params.sort[0] === '-')) {
       fieldSort = this._params.sort.substring(1);
       descending = true;
+    }
+
+    // The order of the rows would tell a key the user may not see: such a sort is left out.
+    if (fieldSort && await isScopedKey(
+      this._model, Flattener.unflattenFieldName(fieldSort), this._user, this._params.timezone,
+      { isWithin: true },
+    )) {
+      fieldSort = null;
+      descending = false;
     }
 
     let recordsSorted;

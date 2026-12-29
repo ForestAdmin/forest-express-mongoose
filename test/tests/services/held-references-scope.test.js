@@ -151,22 +151,20 @@ describe('service > scope of the references a record holds in lists and embedded
   // What Alice's embedded references hold once served to the user, in eleven assertions.
   const expectAliceServed = (served) => {
     const alice = json(served);
-    expect(alice.meta).toStrictEqual({ owner: null, note: 'n', pals: [CAROL] });
-    expect(alice.sub).toStrictEqual({ owner: null, note: 'n' });
+    expect(alice.meta).toStrictEqual({ note: 'n', pals: [CAROL] });
+    expect(alice.sub).toStrictEqual({ note: 'n' });
     expect(alice.lines).toStrictEqual([
-      { _id: LINE_1, owner: null, quantity: 1 }, { _id: LINE_2, owner: CAROL, quantity: 2 },
+      { _id: LINE_1, quantity: 1 }, { _id: LINE_2, owner: CAROL, quantity: 2 },
     ]);
-    expect(alice.steps).toStrictEqual([{ owner: null, label: 'a' }, { owner: CAROL, label: 'b' }]);
-    expect(alice.byRole).toStrictEqual({ boss: null, peer: CAROL });
+    expect(alice.steps).toStrictEqual([{ label: 'a' }, { owner: CAROL, label: 'b' }]);
+    expect(alice.byRole).toStrictEqual({ peer: CAROL });
     expect(alice.tree.children[0].owner).toBe(CAROL);
-    expect(alice.tree.children[0].children[0].owner).toBeNull();
-    expect(alice.codes).toStrictEqual({ best: null, all: ['xyz'] });
-    expect(alice.posts).toStrictEqual({ desk: { owner: null, room: 'a' } });
+    expect(alice.tree.children[0].children[0]).not.toHaveProperty('owner');
+    expect(alice.codes).toStrictEqual({ all: ['xyz'] });
+    expect(alice.posts).toStrictEqual({ desk: { room: 'a' } });
     expect(alice.events).toStrictEqual([
       { kind: 'Coded', label: 'a', target: 'xyz' },
-      {
-        kind: 'Owned', label: 'b', target: null, owner: null,
-      },
+      { kind: 'Owned', label: 'b' },
     ]);
     expect(JSON.stringify(alice)).not.toContain(BOB);
   };
@@ -217,7 +215,7 @@ describe('service > scope of the references a record holds in lists and embedded
 
       const [alice] = await list(Client, { sort: 'name' });
 
-      expect(json(alice.lines)).toStrictEqual([null, { owner: null }]);
+      expect(json(alice.lines)).toStrictEqual([null, {}]);
     });
 
     it('serves the keys as stored when no scope applies to related records', async () => {
@@ -290,7 +288,7 @@ describe('service > scope of the references a record holds in lists and embedded
       const [served] = await redactCopies(Client, [record], user, { timezone });
 
       expect(served.meta.pals.map(({ name, meta }) => [name, meta.owner]))
-        .toStrictEqual([['Carol', null]]);
+        .toStrictEqual([['Carol', undefined]]);
       expect(JSON.stringify(served)).not.toContain(BOB);
       expect(json(record)).toStrictEqual(before);
     });
@@ -316,8 +314,8 @@ describe('service > scope of the references a record holds in lists and embedded
         }], user, { timezone },
       );
 
-      expect(json(served.byRole)).toStrictEqual({ boss: null, peer: CAROL });
-      expect(json(served.lines[0].owner)).toBeNull();
+      expect(json(served.byRole)).toStrictEqual({ peer: CAROL });
+      expect(json(served.lines[0])).not.toHaveProperty('owner');
       expect(json({ byRole, posts, lines })).toStrictEqual(before);
     });
 
@@ -637,7 +635,7 @@ describe('service > scope of the references a record holds in lists and embedded
         sub: { ...before.sub, note: 'edited' },
         lines: before.lines.map((line) => ({ ...line, quantity: 9 })),
       });
-      expect(json(answer.meta)).toStrictEqual({ owner: null, note: 'edited', pals: [CAROL] });
+      expect(json(answer.meta)).toStrictEqual({ note: 'edited', pals: [CAROL] });
       expect(JSON.stringify(answer)).not.toContain(BOB);
     });
 

@@ -4,6 +4,7 @@ import moment from 'moment-timezone';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
+import { refuseHiddenKeys } from './related-record-scopes';
 
 class LineStatGetter {
   constructor(model, params, opts, user) {
@@ -101,6 +102,8 @@ class LineStatGetter {
 
   async perform() {
     const params = await getScopedParams(this._params, this._model, this._user);
+    const fieldNames = [params.aggregateFieldName, params.groupByFieldName];
+    await refuseHiddenKeys(this._model, fieldNames, this._user, params.timezone);
     const timezone = -parseInt(moment().tz(params.timezone).format('Z'), 10);
     const timezoneOffset = timezone * 60 * 60 * 1000;
     const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);

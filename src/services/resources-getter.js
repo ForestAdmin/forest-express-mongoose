@@ -57,7 +57,7 @@ class ResourcesGetter {
     }
 
     if (params.sort) {
-      queryBuilder.addSortToQuery(jsonQuery);
+      await queryBuilder.addSortToQuery(jsonQuery);
     }
 
     await queryBuilder.addProjection(jsonQuery);

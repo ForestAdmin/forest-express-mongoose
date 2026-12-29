@@ -5,7 +5,7 @@ import Flattener from './flattener';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
-import { redactSlices, visibleJoinedRowsStages } from './related-record-scopes';
+import { redactSlices, refuseHiddenKeys, visibleJoinedRowsStages } from './related-record-scopes';
 
 class PieStatGetter {
   constructor(model, params, opts, user) {
@@ -35,6 +35,17 @@ class PieStatGetter {
     const populateGroupByField = this._getReference(params.groupByFieldName);
     const groupByFieldName = populateGroupByField
       ? params.groupByFieldName.replace(':', '.') : params.groupByFieldName;
+    const subFieldName = params.groupByFieldName.split(':')[1];
+    // A label is served as a list of the records it is read from serves it.
+    const isOnRelated = Boolean(populateGroupByField && subFieldName);
+    const labelModel = isOnRelated
+      ? utils.getReferenceModel(this._opts, populateGroupByField.reference) : this._model;
+    const labelPath = Flattener.unflattenFieldName(subFieldName ?? groupByFieldName);
+
+    await refuseHiddenKeys(this._model, [params.aggregateFieldName], this._user, params.timezone);
+    // A part of a key does not tell whose it is.
+    const holderPath = labelPath.split('.').slice(0, -1).join('.');
+    await refuseHiddenKeys(labelModel, [holderPath], this._user, params.timezone);
 
     const jsonQuery = await queryBuilder.getQueryWithFiltersAndJoins(null);
     if (populateGroupByField) {
@@ -64,13 +75,9 @@ class PieStatGetter {
         .exec(),
     };
 
-    const subFieldName = params.groupByFieldName.split(':')[1];
-    // A label is served as a list of the records it is read from serves it.
-    const isOnRelated = Boolean(populateGroupByField && subFieldName);
     records.value = await redactSlices(
-      isOnRelated
-        ? utils.getReferenceModel(this._opts, populateGroupByField.reference) : this._model,
-      Flattener.unflattenFieldName(subFieldName ?? groupByFieldName),
+      labelModel,
+      labelPath,
       isOnRelated && Array.isArray(populateGroupByField.type) ? 1 : 0,
       records.value,
       this._user,

@@ -195,7 +195,7 @@ export function writeOnCopy(copy, path, value) {
     else setOwn(valuesOf(holder), name, held);
 
     if (!isLast) holder = held;
-    else if (value === null && !(holder instanceof Map) && hidesNull(holder, name)) {
+    else if (_.isNil(value) && !(holder instanceof Map) && hidesNull(holder, name)) {
       setOwn(holder, name, value);
     }
   });

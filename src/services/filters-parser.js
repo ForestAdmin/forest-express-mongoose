@@ -461,8 +461,10 @@ function FiltersParser(model, timezone, options, user) {
     const path = pathOf(condition.field);
     const types = typesAt(model, path);
     // Several when it depends on the kind of embedded object.
-    const named = declared.reference
-      ? [declared.reference] : _.uniq(types.flatMap(referencesOf));
+    const collections = [declared.reference].filter(Boolean).map(utils.getReferenceCollectionName);
+    // A child model may declare the key of another collection there.
+    const named = _.compact([declared.reference, ..._.uniq(types.flatMap(referencesOf))
+      .filter((reference) => !collections.includes(utils.getReferenceCollectionName(reference)))]);
     // Other kinds may hold a plain value there: none of a related record.
     const references = named.length && !declared.reference
       && types.some((type) => !referencesOf(type).length) ? [...named, null] : named;

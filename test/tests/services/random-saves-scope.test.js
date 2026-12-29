@@ -107,10 +107,16 @@ describe('service > scope of the references held by lists, over random saves', (
     ['an interface that leaves out the ids', 'withIds', 3],
     ['custom code', 'withIds', 4],
     ['custom code', 'withoutIds', 5],
+    // A hidden record is then shown before the save.
+    ['a late interface', 'withIds', 6],
+    ['a late interface', 'withoutIds', 7],
   ])('keeps each key left out on its own row when %s saves rows %s (seed %i)', async (sender, field, seed) => {
     expect.hasAssertions();
     const random = randomFrom(seed);
     const isCustomCode = sender === 'custom code';
+    const isLate = sender === 'a late interface';
+    // Nothing tells a key left out of a plain list of keys from one removed from it.
+    const known = (rows) => (isLate ? rows.map((row) => ({ ...row, pals: [] })) : rows);
     // Rows sent without their ids may be given new ones.
     const asSent = (row) => (sender.includes('leaves out') ? withoutIds(row) : row);
     const outcomes = { saved: 0, unchanged: 0 };
@@ -128,26 +134,31 @@ describe('service > scope of the references held by lists, over random saves', (
       const rows = sent.map(({ row }) => row);
       const isUnchanged = JSON.stringify(rows) === JSON.stringify(read);
 
+      if (isLate) await Client.updateMany({ _id: HIDDEN.slice(random(2)) }, { open: true });
       const error = await new ResourceUpdater(
         Client, { timezone, recordId: RECORD }, { [field]: json(rows) }, user,
         { redactRelatedRecords: !isCustomCode },
       ).perform().then(() => null, (cause) => cause);
+      if (isLate) await Client.updateMany({ _id: HIDDEN }, { open: false });
 
       const after = await storedRows(field);
-      const keysExpected = sent
-        .map(({ from }) => (from === null ? [] : hiddenKeysOf(stored[from])));
+      const keysExpected = sent.map(({ from }) => (
+        from === null ? [] : hiddenKeysOf(known(stored)[from])));
       const context = { save: index, stored, rows };
       if (error) {
         expect({
           ...context, message: error.message, after, isUnchanged,
         }).toStrictEqual({
-          ...context, message: expect.stringMatching(REFUSAL), after: stored, isUnchanged: false,
+          ...context,
+          message: expect.stringMatching(REFUSAL),
+          after: stored,
+          isUnchanged: isLate && isUnchanged,
         });
       } else if (isUnchanged) {
-        expect({ ...context, after: after.map(asSent) })
-          .toStrictEqual({ ...context, after: stored.map(asSent) });
+        expect({ ...context, after: known(after).map(asSent) })
+          .toStrictEqual({ ...context, after: known(stored).map(asSent) });
       } else {
-        expect({ ...context, keys: after.map(hiddenKeysOf) })
+        expect({ ...context, keys: known(after).map(hiddenKeysOf) })
           .toStrictEqual({ ...context, keys: keysExpected });
       }
       outcomes.saved += error ? 0 : 1;
@@ -157,6 +168,7 @@ describe('service > scope of the references held by lists, over random saves', (
 
     // The draw reaches each case, or it would check nothing.
     expect(outcomes.unchanged).toBeGreaterThan(10);
-    expect(outcomes.saved).toBeGreaterThan(outcomes.unchanged);
+    // Late rows without ids are refused when a plain list of keys was served shorter.
+    expect(outcomes.saved).toBeGreaterThan(isLate ? 10 : outcomes.unchanged);
   }, 30000);
 });

@@ -2,10 +2,10 @@ import _ from 'lodash';
 import Interface from 'forest-express';
 import createError from 'http-errors';
 import Flattener from './flattener';
-import { redactCopies } from './related-record-scopes';
+import { redactCopies, scopedKeyPaths } from './related-record-scopes';
 import utils from '../utils/schema';
 import {
-  kindsAt, referencesBeneath, typesAt, typesBeneath,
+  kindFieldsAt, referencesBeneath, typesAt, typesBeneath,
 } from '../utils/held-references';
 import { valueAt } from '../utils/mongoose-document';
 import { isDatabaseError, isDuplicateKey, isRefusedSave } from './errors';
@@ -24,6 +24,13 @@ const asJson = (value) => (value === undefined ? null : JSON.parse(JSON.stringif
 const unclearRows = (name) => createError(400, `Your changes to "${name}" were not saved, because some of its rows hold data you `
   + 'cannot see, and those rows have no id to tell them apart. You can still edit one row at a time '
   + 'from the list. To add or remove a row, ask someone with more access.');
+
+const leftOutRows = (name) => createError(400, `Your changes to "${name}" were not saved, because its rows have no id to tell them `
+  + 'apart, and some came back without data they hold. Reload the page, then change one row at a time.');
+
+const refusedKind = (path, kindField) => createError(400, `Your changes to "${withoutPlaces(path)}" were not saved, because it holds data you `
+  + `cannot see, which another "${kindField}" could lose. You can still edit its other fields. To change `
+  + `its "${kindField}", ask someone with more access.`);
 
 // The places in a list of keys of those the user may not see, which it is served without.
 function hiddenPlaces(stored, served) {
@@ -87,6 +94,29 @@ function isAsServed(served, sent, fields) {
   return _.isEqual(served ?? null, sent ?? null);
 }
 
+const keysBeneath = ({ scopedKeys }, path) => [...scopedKeys]
+  .filter((key) => key.startsWith(`${path}.`)).map((key) => key.slice(path.length + 1));
+
+// Whether an object, or one of a list, comes back without the field at the end of names.
+function lacksField(value, [name, ...rest]) {
+  if (Array.isArray(value)) return value.some((element) => lacksField(element, [name, ...rest]));
+  if (name === undefined || value === undefined) return value === undefined;
+  return _.isPlainObject(value) && lacksField(value[name], rest);
+}
+
+// Whether a key of the elements stored is in none of those sent, one of which, changed, came back
+// without that field: it was not served then, or its element was removed.
+function hasLostKey(stored, sent, keys, fields) {
+  const changed = sent.filter((element) => !stored.some((one) => isAsServed(one, element, fields)));
+  const [countsStored, countsSent] = [stored, sent].map((list) => _.countBy(valuesIn(list)));
+  return keys.some((key) => {
+    const field = `.${key}`.replace(/\._id$/, '');
+    return changed.some((element) => lacksField(element, key.split('.')))
+      && Object.keys(countsStored).some((value) => value.startsWith(`${field}: `)
+        && countsStored[value] > (countsSent[value] ?? 0));
+  });
+}
+
 /*
  * Which served element each element sent back is, known by its id, and the ones left unchanged, to
  * save as stored. An element whose id does not come back was removed. Nothing tells the others
@@ -94,7 +124,9 @@ function isAsServed(served, sent, fields) {
  * or when custom code, which reads these keys, sends each of them back. The save is refused
  * otherwise: telling the interface that they all came back would confirm a guess.
  */
-function pairElements(name, stored, served, sent, { isReadAsStored, fieldsAt }) {
+function pairElements(path, stored, served, sent, context) {
+  const { isReadAsStored, fieldsAt } = context;
+  const name = withoutPlaces(path);
   // Written as JSON sends them back, an id being an object or a date at times.
   const idOf = (element) => (hasId(element) ? JSON.stringify(element._id) : '');
   const servedById = _.groupBy([...served.keys()], (index) => idOf(served[index]));
@@ -111,10 +143,26 @@ function pairElements(name, stored, served, sent, { isReadAsStored, fieldsAt }) 
     return false;
   });
   const hidden = unknown.flatMap((index) => hiddenValues(stored[index], served[index]));
-  if (!hidden.length) return { pairs, unchanged };
-
   const places = [...sent.keys()].filter((at) => !pairs.has(at));
   const sentLeft = _.at(sent, places);
+  if (!hidden.length) {
+    // Shown now, a key may have been left out when they were served.
+    const keys = _.uniq(unknown.flatMap((index) => keysBeneath(context, `${path}.${index}`)).map(withoutPlaces));
+    if (!keys.length) return { pairs, unchanged };
+    const storedLeft = _.at(stored, unknown);
+    const filled = sentLeft.map((element, rank) => (rank in unknown
+      // The two call each other: an element may be an object holding keys.
+      // eslint-disable-next-line no-use-before-define
+      ? withHiddenKeys(storedLeft[rank], storedLeft[rank], element, `${path}.${unknown[rank]}`, context)
+      : element));
+    if (isAsServed(asJson(storedLeft), asJson(filled), fieldsAt(name))) {
+      places.forEach((at, rank) => unchanged.set(at, storedLeft[rank]));
+    } else if (hasLostKey(asJson(storedLeft), asJson(sentLeft), keys, fieldsAt(name))) {
+      throw leftOutRows(name);
+    }
+    return { pairs, unchanged };
+  }
+
   if (isAsServed(asJson(_.at(served, unknown)), asJson(sentLeft), fieldsAt(name))) {
     places.forEach((at, rank) => unchanged.set(at, stored[unknown[rank]]));
   } else if (!isReadAsStored || !hasHiddenValues(_.at(stored, unknown), sentLeft, hidden)) {
@@ -132,17 +180,28 @@ function withHiddenListKeys(stored, served, sent) {
   return kept;
 }
 
+// The field giving another kind to an object: the fields of that kind may not hold the same keys.
+const otherKindIn = (stored, sent, path, { kindFieldsAt: fieldsAt }) => sent && fieldsAt(path)
+  .find((name) => sent[name] !== undefined
+    && !_.isEqual(sent[name] ?? null, stored[name] ?? null));
+
 /**
  * What to store for the value `sent` back in place of the one `served`.
  * @param {(path: string) => boolean} context.isOwnField whether a path is a field the user empties
  * by itself
  * @param {(path: string) => boolean} context.isSavedAlone whether a path left out is left as stored
- * @param {(path: string) => object[]} context.kindsAt how an object tells its kind
+ * @param {(path: string) => string[]} context.kindFieldsAt the fields telling the kind of an object
+ * @param {Set<string>} context.scopedKeys where the record holds a key the user may not have been
+ * served, though they may see it now
  * @param {(path: string) => object[]?} context.fieldsAt what the Forest schema declares there
  * @param {boolean} context.isReadAsStored whether the sender reads the keys the user may not see
  */
 function withHiddenKeys(stored, served, given, path, context) {
-  if (_.isEqual(stored, served) || context.isOwnField(path)) return given;
+  if (context.isOwnField(path)) return given;
+  const isShown = _.isEqual(stored, served);
+  // A key left out of an object was not emptied, which null does: it may be shown since.
+  if (isShown && given === undefined && context.scopedKeys.has(path)) return stored;
+  if (isShown && (_.isNil(given) || !keysBeneath(context, path).length)) return given;
   // Mongoose saves a single value as a list of it.
   const sent = Array.isArray(stored) && !_.isNil(given) ? _.castArray(given) : given;
   if (sent === undefined && context.isSavedAlone(path)) return undefined;
@@ -153,8 +212,7 @@ function withHiddenKeys(stored, served, given, path, context) {
       return withHiddenListKeys(stored, served, sent ?? []);
     }
     if (sent === undefined) return stored;
-    const name = withoutPlaces(path);
-    const { pairs, unchanged } = pairElements(name, stored, served, sent ?? [], context);
+    const { pairs, unchanged } = pairElements(path, stored, served, sent ?? [], context);
     return sent && sent.map((element, at) => {
       if (unchanged.has(at)) return unchanged.get(at);
       const index = pairs.get(at);
@@ -163,13 +221,15 @@ function withHiddenKeys(stored, served, given, path, context) {
     });
   }
   if (!_.isPlainObject(stored) || !_.isPlainObject(sent ?? {})) return sent;
-  // An object given another kind has other fields, though some may have the same name.
-  const kinds = context.kindsAt(path);
-  const ofKind = _.pick(stored, kinds.map(({ kindField }) => kindField));
-  const otherKind = sent && kinds.find(({ kindField }) => (
-    sent[kindField] !== undefined
-      && !_.isEqual(sent[kindField] ?? null, stored[kindField] ?? null)));
-  const kept = otherKind ? _.pick(stored, otherKind.sharedPaths(stored, sent)) : stored;
+  const ofKind = _.pick(stored, context.kindFieldsAt(path));
+  const otherKind = otherKindIn(stored, sent, path, context);
+  if (otherKind) {
+    if (isShown) return sent;
+    // Custom code reads the keys: sending each of them back drops none.
+    if (context.isReadAsStored
+      && hasHiddenValues(stored, sent, hiddenValues(stored, served))) return sent;
+    throw refusedKind(path, otherKind);
+  }
   if (sent === null) {
     // Emptied whole, it keeps nothing but its id, its kind and what the user may not see.
     const own = { ..._.pick(stored, '_id'), ...ofKind };
@@ -182,7 +242,7 @@ function withHiddenKeys(stored, served, given, path, context) {
     // Mongoose leaves a key out of an object whose kind it does not know.
     ...ofKind,
     ...sent,
-    ..._.omitBy(_.mapValues(kept, (value, name) => (
+    ..._.omitBy(_.mapValues(stored, (value, name) => (
       withHiddenKeys(value, served[name], sent?.[name], `${path}.${name}`, context)
     )), _.isUndefined),
   };
@@ -203,6 +263,15 @@ const isPlaceUnclear = (stored, served, name, { isReadAsStored }) => {
 const withNamedKeys = (stored, served, changes, names, context, prefix = '') => Object.fromEntries(
   names.map((name) => {
     if (isPlaceUnclear(stored, served, name, context)) throw unclearRows(withoutPlaces(name));
+    // A kind changed by itself is that of the object holding it.
+    const field = name.split('.').pop();
+    const holder = name.slice(0, -field.length - 1);
+    const [held, shown] = [stored, served].map((one) => (holder ? valueAt(one, holder) : one));
+    const place = `${prefix}${name}`.slice(0, -field.length - 1);
+    if (place && !_.isEqual(held, shown)
+      && otherKindIn(held, { [field]: changes[name] }, place, context)) {
+      throw refusedKind(place, field);
+    }
     return [name, withHiddenKeys(
       valueAt(stored, name), valueAt(served, name), changes[name], `${prefix}${name}`, context,
     )];
@@ -229,10 +298,11 @@ function declaredFieldsAt(model, path) {
   return read(Interface.Schemas.schemas[utils.getModelName(model)]?.fields, path);
 }
 
-const contextOf = (model) => ({
+const contextOf = async (model, stored, user, timezone) => ({
   isOwnField: () => false,
   isSavedAlone: () => false,
-  kindsAt: (path) => kindsAt(model, path),
+  kindFieldsAt: (path) => kindFieldsAt(model, path),
+  scopedKeys: new Set(await scopedKeyPaths(model, stored, user, timezone)),
   fieldsAt: (path) => declaredFieldsAt(model, path),
   isReadAsStored: false,
 });
@@ -247,9 +317,11 @@ export async function keepHiddenKeys(
   // A name may be the path of what an object or a list holds.
   const names = Object.keys(changes).filter((name) => {
     const path = withoutPlaces(name);
+    const [field, ...holder] = name.split('.').reverse();
     return changes[name] !== undefined
-      && [...typesAt(model, path), ...typesBeneath(model, path)]
-        .some((type) => referencesBeneath(type).length);
+      && ([...typesAt(model, path), ...typesBeneath(model, path)]
+        .some((type) => referencesBeneath(type).length)
+        || (holder.length > 0 && kindFieldsAt(model, holder.reverse().join('.')).includes(field)));
   });
   const fields = Interface.Schemas.schemas[utils.getModelName(model)]?.fields ?? [];
   const ownFields = new Set(fields.filter(utils.isToOneReference)
@@ -264,10 +336,12 @@ export async function keepHiddenKeys(
 
   const flattened = Flattener.getFlattenedFieldsName(fields).map(Flattener.unflattenFieldName);
   const context = {
-    ...contextOf(model),
+    ...await contextOf(model, stored, user, timezone),
     isOwnField: (path) => ownFields.has(path),
     isSavedAlone: (path) => flattened.some((field) => `${field}.`.startsWith(`${path}.`)),
     isReadAsStored,
+    // Custom code reads every key: one it leaves out is one it drops.
+    ...(isReadAsStored && { scopedKeys: new Set() }),
   };
   return { ...changes, ...withNamedKeys(stored, served, changes, saved, context) };
 }
@@ -279,7 +353,7 @@ export async function keepHiddenElementKeys(model, recordId, path, changes, user
   if (!_.isPlainObject(element)) return changes;
 
   const servedElement = valueAt(served, path);
-  const context = contextOf(model);
+  const context = await contextOf(model, stored, user, timezone);
   const [paths, names] = _.partition(Object.keys(changes), (name) => name.includes('.'));
   const kept = withHiddenKeys(element, servedElement, _.pick(changes, names), path, context);
   return {

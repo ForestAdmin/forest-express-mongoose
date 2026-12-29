@@ -1,5 +1,7 @@
 import _ from 'lodash';
-import { getReferencedModelName, isJoinedReference } from './schema';
+import {
+  getReferenceCollectionName, getReferencedModelName, isJoinedReference,
+} from './schema';
 import Flattener from '../services/flattener';
 import { valueAt } from './mongoose-document';
 
@@ -87,41 +89,10 @@ function schemasAt(type, names) {
     schemasAt(schema.paths[names.slice(0, index + 1).join('.')], names.slice(index + 1)))));
 }
 
-// Whether two types hold the same references at the same places.
-function holdAlike(type, other, seen = new Map()) {
-  if (!type || !other) return type === other;
-  if (type.instance !== other.instance || !_.isEqual(referencesOf(type), referencesOf(other))) {
-    return false;
-  }
-  // One type may be compared with several others.
-  if (type === other || seen.get(type)?.has(other)) return true;
-  seen.set(type, new Set(seen.get(type)).add(other));
-  const [schemas, others] = [type, other].map(embeddedSchemas);
-  return schemas.length === others.length
-    && schemas.every(({ paths }, index) => {
-      const { paths: otherPaths } = others[index];
-      return _.union(Object.keys(paths), Object.keys(otherPaths))
-        .filter((name) => [paths, otherPaths].some((one) => referencesBeneath(one[name]).length))
-        .every((name) => holdAlike(paths[name], otherPaths[name], seen));
-    })
-    && holdAlike(elementTypeOf(type), elementTypeOf(other), seen);
-}
-
-/**
- * What the object embedded at a place of a record tells its kind with, and the paths two kinds of
- * it declare alike: an unknown kind may be any.
- * @returns {{ kindField: string, sharedPaths: (one: object, other: object) => string[] }[]}
- */
-export const kindsAt = (model, path) => schemasAt(model, path.split('.'))
+/** The fields that tell the kind of the object embedded at a place of a record. */
+export const kindFieldsAt = (model, path) => _.uniq(schemasAt(model, path.split('.'))
   .filter((schema) => kindsOf(schema).length)
-  .map((schema) => ({
-    kindField: schema.options?.discriminatorKey ?? '__t',
-    sharedPaths: (...objects) => {
-      const [one, ...others] = objects.flatMap((object) => schemasOf(schema, object));
-      return Object.keys(one.paths)
-        .filter((name) => others.every(({ paths }) => holdAlike(one.paths[name], paths[name])));
-    },
-  }));
+  .map((schema) => schema.options?.discriminatorKey ?? '__t'));
 
 /** The paths holding a list along a path of the model, itself included. */
 export const listsAlong = (model, path) => path.split('.')
@@ -176,14 +147,33 @@ const joinedReferences = (model, schema) => (schema?.fields ?? []).filter(isJoin
   .map(({ field, reference }) => [Flattener.unflattenFieldName(field), reference])
   .filter(([path]) => !typesAt(model, path).some(({ instance }) => instance === 'Map'));
 
-// A path the Forest schema declares has the reference named there. Another has several when it
-// depends on the kind of an object whose kind is unknown: each place is then `isShared`. It is
-// also added without a reference where other kinds hold a plain value.
+/** The references at a path of the model, or at one it goes through: a key may be an object. */
+export const referencesAlong = (model, schema, path) => (isInId(path) ? []
+  : _.uniq(path.split('.').flatMap((_name, index, names) => {
+    const prefix = names.slice(0, index + 1).join('.');
+    return [
+      ...joinedReferences(model, schema).filter(([joined]) => joined === prefix)
+        .map(([, reference]) => reference),
+      ...typesAt(model, prefix).flatMap(referencesOf),
+    ];
+  })));
+
+/** The references declared beneath a path of the model. */
+export const referencesWithin = (model, path) => (isInId(path) ? []
+  : _.uniq([...typesAt(model, path), ...typesBeneath(model, path)]
+    .flatMap((type) => referencesBeneath(type))));
+
+// A path the Forest schema declares has the reference named there, and those of the models that
+// declare it as a key of another collection. Another path has several when it depends on the kind
+// of an object whose kind is unknown. Each place with several is `isShared`. One is also added
+// without a reference where other kinds hold a plain value.
 function placesOf(record, declared, find) {
   const references = new Map(declared.map(([path, reference]) => [path, new Set([reference])]));
   const isDeclared = new Set(references.keys());
+  const collectionsAt = (path) => [...references.get(path)].map(getReferenceCollectionName);
   find((path, reference) => {
-    if (isDeclared.has(path)) return;
+    if (isDeclared.has(path) && (!reference
+      || collectionsAt(path).includes(getReferenceCollectionName(reference)))) return;
     if (!references.has(path)) references.set(path, new Set());
     references.get(path).add(reference);
   });
@@ -193,7 +183,7 @@ function placesOf(record, declared, find) {
     const isList = Array.isArray(value);
     const values = isList ? Array.from(value) : [value];
     return _.compact([...names]).map((reference) => ({
-      path, reference, isList, isShared: names.size > 1, values,
+      path, reference, isList, isDeclared: isDeclared.has(path), isShared: names.size > 1, values,
     }));
   });
 }
@@ -202,7 +192,8 @@ function placesOf(record, declared, find) {
  * Where a record holds references, and what it holds there: a key or the related record, or a list
  * of them.
  * @returns {{
- *   path: string, reference: string, isList: boolean, isShared: boolean, values: any[],
+ *   path: string, reference: string, isList: boolean, isDeclared: boolean, isShared: boolean,
+ *   values: any[],
  * }[]}
  */
 export const heldReferences = (model, schema, record) => placesOf(
