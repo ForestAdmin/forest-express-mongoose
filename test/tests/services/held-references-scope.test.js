@@ -613,123 +613,24 @@ describe('service > scope of the references a record holds in lists and embedded
     ).perform();
     const stored = async () => json(await Client.findById(ALICE).lean());
 
-    it('keeps the hidden keys of the embedded objects and lists sent back', async () => {
-      expect.assertions(3);
+    it('answers without the hidden keys of the fields left as they were', async () => {
+      expect.assertions(2);
       const before = await stored();
-      const served = json(await getAlice());
-      const changes = {
-        meta: { ...served.meta, note: 'edited' },
-        sub: { note: 'edited' },
-        lines: served.lines.map((line) => ({ ...line, quantity: 9 })),
-        steps: served.steps,
-        byRole: served.byRole,
-        tree: served.tree,
-        codes: served.codes,
-      };
 
-      const answer = await save(changes);
+      const answer = await save({ ...json(await getAlice()), name: 'Edited' });
 
-      expect(await stored()).toStrictEqual({
-        ...before,
-        meta: { ...before.meta, note: 'edited' },
-        sub: { ...before.sub, note: 'edited' },
-        lines: before.lines.map((line) => ({ ...line, quantity: 9 })),
-      });
-      expect(json(answer.meta)).toStrictEqual({ note: 'edited', pals: [CAROL] });
+      expect(await stored()).toStrictEqual({ ...before, name: 'Edited' });
       expect(JSON.stringify(answer)).not.toContain(BOB);
     });
 
-    it('follows the elements of a list that moved or were removed', async () => {
-      expect.assertions(1);
-      const served = json(await getAlice());
-
-      await save({ lines: [{ quantity: 5 }, served.lines[0]] });
-
-      const { lines } = await stored();
-      expect(lines.map(({ owner, quantity }) => [owner, quantity]))
-        .toStrictEqual([[undefined, 5], [BOB, 1]]);
-    });
-
-    it('keeps the hidden keys of the lists and objects not sent back', async () => {
+    it('refuses the edit of a field when the scope can no longer be checked', async () => {
       expect.assertions(2);
-
-      await save({ meta: { note: 'edited' } });
-
-      expect((await stored()).meta).toStrictEqual({ note: 'edited', owner: BOB, pals: [BOB] });
-
-      await save({ meta: { note: 'n', pals: null } });
-
-      expect((await stored()).meta).toStrictEqual({ note: 'n', owner: BOB, pals: [BOB] });
-    });
-
-    it.each([
-      ['edited beside an added one', ([first, second]) => [
-        { ...first, label: 'edited' }, second, { label: 'new' },
-      ]],
-      ['removed beside an added one', ([, second]) => [second, { label: 'new', owner: null }]],
-      ['edited in place', ([first, second]) => [{ ...first, label: 'edited' }, second]],
-      ['removed', ([, second]) => [second]],
-    ])('refuses a save that does not tell which element is which: %s', async (_change, change) => {
-      expect.assertions(2);
-      const steps = [{ label: 'a', quantity: 1, owner: BOB }, { label: 'b', quantity: 2, owner: CAROL }];
-      await Client.updateOne({ _id: ALICE }, { steps });
-
-      await expect(save({ steps: change(json(await getAlice()).steps) }))
-        .rejects.toMatchObject({ status: 400 });
-
-      expect((await stored()).steps).toStrictEqual(steps);
-    });
-
-    it('answers in time when every element of a long list without ids is edited', async () => {
-      expect.assertions(1);
-      const steps = Array.from({ length: 2000 }, (_value, index) => ({ label: `l${index}`, owner: BOB }));
-      await Client.updateOne({ _id: ALICE }, { steps });
-
-      await expect(save({
-        steps: steps.map((_step, index) => ({ label: `e${index}`, owner: null })),
-      })).rejects.toMatchObject({ status: 400 });
-    }, 5000);
-
-    it('refuses elements moved without their id', async () => {
-      expect.assertions(1);
-      const [first, second] = json(await getAlice()).lines.map(({ _id, ...line }) => line);
-
-      await expect(save({ lines: [second, first] })).rejects.toMatchObject({ status: 400 });
-    });
-
-    it('stores a key once when the scope can no longer be checked', async () => {
-      expect.assertions(1);
+      const before = await stored();
       const { meta } = json(await getAlice());
       Interface.scopeManager.scopeAppliesToRelatedRecords.mockRejectedValue(new Error('no rendering'));
 
-      await save({ meta });
-
-      expect((await stored()).meta).toStrictEqual({ owner: BOB, note: 'n', pals: [BOB, CAROL] });
-    });
-
-    it('empties a visible key sent empty beside a hidden one', async () => {
-      expect.assertions(1);
-      await Client.updateOne({ _id: ALICE }, { 'meta.owner': DAVE });
-
-      await save({ meta: { owner: null, note: 'n', pals: [] } });
-
-      expect((await stored()).meta).toStrictEqual({ owner: null, note: 'n', pals: [BOB] });
-    });
-
-    it('answers a refused value without the keys put back beside it', async () => {
-      expect.assertions(3);
-      const { meta, lines } = json(await getAlice());
-
-      const refusedList = await save({ friends: ['zz'] }).catch((error) => error);
-      const refusedLine = await save({ lines: [{ ...lines[0], quantity: 'zz' }] })
-        .catch((error) => error);
-      const refusedAlone = await save({ meta: { ...meta, owner: 'zz' } }).catch((error) => error);
-
-      expect([refusedList.name, refusedList.message])
-        .toStrictEqual(['CastError', 'The value of "friends" is not valid.']);
-      expect([refusedLine.name, refusedLine.message])
-        .toStrictEqual(['CastError', 'The value of "lines" is not valid.']);
-      expect(refusedAlone.message).toContain('zz');
+      await expect(save({ meta: { ...meta, note: 'z' } })).rejects.toMatchObject({ status: 400 });
+      expect(await stored()).toStrictEqual(before);
     });
 
     it('saves a list whole on a collection with a flattened field', async () => {
@@ -746,21 +647,20 @@ describe('service > scope of the references a record holds in lists and embedded
       const { _id } = await Flat.create({
         details: { pals: [BOB, CAROL] },
         lines: [
-          { _id: LINE_1, owner: BOB, quantity: 1 }, { _id: LINE_2, owner: CAROL, quantity: 2 },
+          { _id: LINE_1, owner: DAVE, quantity: 1 }, { _id: LINE_2, owner: CAROL, quantity: 2 },
         ],
       });
 
       await new ResourceUpdater(Flat, { timezone, recordId: String(_id) }, {
         lines: [
           { quantity: 7 },
-          { _id: LINE_1, owner: null, quantity: 1 },
           { _id: LINE_2, owner: CAROL, quantity: 2 },
         ],
       }, user).perform();
 
       const { lines } = json(await Flat.findById(_id).lean());
       expect(lines.map((line) => [line.owner, line.quantity]))
-        .toStrictEqual([[undefined, 7], [BOB, 1], [CAROL, 2]]);
+        .toStrictEqual([[undefined, 7], [CAROL, 2]]);
     });
 
     it('filters a flattened list as any other', async () => {
@@ -773,14 +673,6 @@ describe('service > scope of the references a record holds in lists and embedded
 
       expect(await count(BOB)).toBe(1);
       expect(await count(CAROL)).toBe(0);
-    });
-
-    it('saves the keys the user sets and removes', async () => {
-      expect.assertions(1);
-
-      await save({ meta: { owner: DAVE, note: 'n', pals: [DAVE] } });
-
-      expect((await stored()).meta).toStrictEqual({ owner: DAVE, note: 'n', pals: [BOB, DAVE] });
     });
 
     it('empties a visible key sent empty', async () => {

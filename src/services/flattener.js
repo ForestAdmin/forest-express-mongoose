@@ -264,9 +264,7 @@ module.exports = class Flattener {
     });
   }
 
-  // An object `sent` as null is saved whole, unless it holds flattened fields: a path by path save
-  // would leave the others it holds.
-  static flattenRecordDataForUpdates(record, flattenComposedKey, flattenedFields, sent) {
+  static flattenRecordDataForUpdates(record, flattenComposedKey, flattenedFields) {
     if (flattenedFields.length === 0) return record;
 
     const flattenedRecord = {};
@@ -276,16 +274,11 @@ module.exports = class Flattener {
       if (_.isPlainObject(record[attribute])) {
         const flattenedPath = (flattenComposedKey) ? `${flattenComposedKey}${FLATTEN_SEPARATOR}${attribute}` : attribute;
 
-        const isEmptied = sent?.[attribute] === null && !flattenedFields.some((flattenedField) => (
-          flattenedField.startsWith(`${flattenedPath}${FLATTEN_SEPARATOR}`)));
-
-        if (isEmptied || flattenedFields.includes(flattenedPath)) {
+        if (flattenedFields.includes(flattenedPath)) {
           flattenedRecord[attribute] = record[attribute];
         } else {
           const flattenedNested = Flattener
-            .flattenRecordDataForUpdates(
-              record[attribute], flattenedPath, flattenedFields, sent?.[attribute],
-            );
+            .flattenRecordDataForUpdates(record[attribute], flattenedPath, flattenedFields);
           Object.keys(flattenedNested).forEach((nestedAttribute) => {
             flattenedRecord[`${attribute}.${nestedAttribute}`] = flattenedNested[nestedAttribute];
           });

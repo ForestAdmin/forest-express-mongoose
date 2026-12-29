@@ -23,9 +23,8 @@ InvalidParameterError.prototype = new Error();
 const DUPLICATE_KEY_ERROR_CODE = 11000;
 
 // A value its field refuses, or a unique index refuses, is the caller's error.
-exports.isDuplicateKey = (error) => error.code === DUPLICATE_KEY_ERROR_CODE;
 exports.isRefusedSave = (error) => ['ValidationError', 'CastError'].includes(error.name)
-  || exports.isDuplicateKey(error);
+  || error.code === DUPLICATE_KEY_ERROR_CODE;
 
 // An error MongoDB answers with, rather than one of the connection to it.
 exports.isDatabaseError = (error) => [

@@ -1,4 +1,5 @@
-const { keepHiddenElementKeys, withoutHiddenKeys } = require('./hidden-keys-keeper');
+const _ = require('lodash');
+const { withoutHiddenFields, withoutHiddenKeys } = require('./hidden-fields');
 
 class EmbeddedDocumentUpdater {
   constructor(model, params, association, record, user) {
@@ -15,27 +16,18 @@ class EmbeddedDocumentUpdater {
 
     delete this._record._id;
 
+    const changes = _.mapKeys(this._record, (_value, name) => `${this._association}.${recordIndex}.${name}`);
     // The versions of forest-express that do not give the user save the element as sent.
-    const path = `${this._association}.${recordIndex}`;
-    const changes = this._user ? await keepHiddenElementKeys(
-      this._model, recordId, path, this._record, this._user, this._params.timezone,
-    ) : this._record;
-
-    const update = Object.keys(changes).reduce((acc, value) => {
-      acc.$set[`${path}.${value}`] = changes[value];
-      return acc;
-    }, { $set: {} });
+    const $set = this._user ? await withoutHiddenFields(
+      this._model, recordId, changes, this._user, this._params.timezone,
+    ) : changes;
 
     try {
-      return await this._model.findByIdAndUpdate(recordId, update);
+      return await this._model.findByIdAndUpdate(recordId, { $set });
     } catch (error) {
       if (!this._user) throw error;
-      throw await withoutHiddenKeys(error, this._record, changes, {
-        model: this._model,
-        recordId,
-        user: this._user,
-        timezone: this._params.timezone,
-        elementPath: path,
+      throw await withoutHiddenKeys(error, {
+        model: this._model, recordId, user: this._user, timezone: this._params.timezone,
       });
     }
   }

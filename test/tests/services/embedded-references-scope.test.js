@@ -1,3 +1,4 @@
+import _ from 'lodash';
 import mongoose from 'mongoose';
 import Interface from 'forest-express';
 import moment from 'moment-timezone';
@@ -250,7 +251,7 @@ describe('service > scope of the references held by nested objects and several k
     const { name, message } = await save(values).catch((error) => error);
     return `${name}: ${message}`;
   };
-  const storedAt = async (name) => json((await Client.findById(ALICE).lean())[name]);
+  const storedAt = async (name) => json((await Client.findById(ALICE).lean())[name] ?? null);
   const count = (field, operator, value) => new ResourcesGetter(Client, null, {
     timezone, filters: JSON.stringify({ field, operator, value }),
   }, user).count();
@@ -259,981 +260,274 @@ describe('service > scope of the references held by nested objects and several k
   ).value);
 
   describe('when saving', () => {
-    const REFUSED = 'You can still edit one row at a time from the list.';
-    const saveRow = (list, recordIndex, row) => new EmbeddedDocumentUpdater(
-      Client, { timezone, recordId: ALICE, recordIndex }, list, row, user,
+    const messageFor = (field) => `Your changes were not saved, because "${field}" holds data you cannot see, `
+      + 'so you cannot edit it. Ask someone with more access.';
+    const saveRow = (recordIndex, row) => new EmbeddedDocumentUpdater(
+      Client, { timezone, recordId: ALICE, recordIndex }, 'lines', row, user,
     ).perform();
-    const [partP, partQ, partR] = [
-      { _id: 'p', owner: BOB }, { _id: 'q', owner: EVE }, { _id: 'r', owner: CAROL }];
-    const asServed = (rows) => rows
-      .map((row) => ({ ...row, ...([BOB, EVE].includes(row.owner) && { owner: null }) }));
+    const saveFlat = (recordId, values) => new ResourceUpdater(
+      Flat, { timezone, recordId: String(recordId) }, values, user,
+    ).perform();
+    const hiding = {
+      friends: [BOB, CAROL],
+      lines: [{ _id: LINE, owner: BOB, quantity: 1 }, { _id: CAROL, owner: CAROL, quantity: 2 }],
+      steps: [{ label: 'a', owner: BOB }, { label: 'b' }],
+      sub: { extra: { owner: BOB, code: 'xyz' }, qty: 1 },
+      roles: { boss: BOB, peer: CAROL },
+      events: [{ kind: 'Owned', label: 'x', target: BOB }],
+      grid: [[BOB, CAROL], [CAROL]],
+      desks: { a: { b: { owner: BOB, label: 'l' } } },
+      years: { 2024: { roles: { boss: BOB, peer: CAROL } } },
+    };
 
     it.each([
-      ['left as they are', [partP, partQ, partR], [BOB, EVE, CAROL]],
-      ['all moved', [partR, partQ, partP], [CAROL, EVE, BOB]],
-      ['a hidden one removed', [partQ, partR], [EVE, CAROL]],
-      ['one removed and one added', [partQ, { owner: DAVE }, partR], [EVE, DAVE, CAROL]],
-      ['one removed, one added and the others moved', [{}, partR, partP], [undefined, CAROL, BOB]],
-      ['a copy of one added', [partP, partQ, partR, partP], [BOB, EVE, CAROL, null]],
-      ['one given another key', [{ ...partP, owner: DAVE }, partQ], [DAVE, EVE]],
-      ['all removed', [], []],
-    ])('follows elements by their ids: %s', async (_name, sent, expected) => {
-      expect.assertions(1);
-      await setAlice({ parts: [partP, partQ, partR] });
-
-      await save({ parts: asServed(sent) });
-
-      expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual(expected);
-    });
-
-    it('saves every element edited at once when their ids come back', async () => {
-      expect.assertions(1);
-      const lines = [[LINE, BOB], [DAVE, EVE], [CAROL, CAROL]]
-        .map(([_id, owner]) => ({ _id, owner, quantity: 1 }));
-      await setAlice({ lines });
-
-      await save({ lines: asServed(lines).map((line) => ({ ...line, quantity: 7 })) });
-
-      expect((await storedAt('lines')).map(({ owner, quantity }) => [owner, quantity]))
-        .toStrictEqual([[BOB, 7], [EVE, 7], [CAROL, 7]]);
-    });
-
-    it.each([
-      ['with an id sent back without any', [partP, partQ], [{ owner: null }, { owner: DAVE }]],
-      ['replaced by one without an id', [partP], [{ owner: null, note: 'n' }]],
-      ['without an id beside one that has', [{ owner: BOB }, partQ], [{ owner: DAVE }, { _id: 'q', owner: null }]],
-      ['sharing its id with another', [{ _id: 'p', owner: BOB }, { _id: 'p', owner: EVE }], [{ _id: 'p', owner: null }]],
-    ])('refuses to lose the hidden key of an element %s', async (_name, parts, sent) => {
-      expect.assertions(2);
-      await setAlice({ parts });
-
-      await expect(save({ parts: sent })).rejects.toMatchObject({
-        status: 400, message: expect.stringContaining(REFUSED),
-      });
-      expect((await storedAt('parts')).map(({ owner }) => owner))
-        .toStrictEqual(parts.map(({ owner }) => owner));
-    });
-
-    it.each([
-      ['another key left empty', [{ _id: BOB, owner: EVE }], [{ _id: BOB, owner: null }]],
-      ['one of two alike left without it', [{ _id: BOB, role: 'a' }, { _id: BOB, role: 'b' }], [{ _id: BOB, role: 'a' }, { role: 'b' }]],
-    ])('refuses to lose a hidden key where an id is one: %s', async (_name, stored, sent) => {
-      expect.assertions(1);
-      const name = stored[0].owner ? 'seatings' : 'members';
-      await setAlice({ [name]: stored });
-
-      await expect(save({ [name]: sent })).rejects.toMatchObject({ status: 400 });
-    });
-
-    it.each([
-      ['edited', [{ label: 'x', owner: null }, { label: 'b', owner: CAROL }, { label: 'c' }]],
-      ['added', [{ label: 'a', owner: null }, { label: 'b', owner: CAROL }, { label: 'c' }, { label: 'n' }]],
-      ['a hidden one removed', [{ label: 'b', owner: CAROL }, { label: 'c' }]],
-      ['a visible one removed', [{ label: 'a', owner: null }, { label: 'c' }]],
-      ['moved', [{ label: 'b', owner: CAROL }, { label: 'a', owner: null }, { label: 'c' }]],
-      ['all removed', []],
-      ['emptied', null],
-    ])('refuses the save of a list holding a hidden key when no element has an id: %s', async (_name, sent) => {
-      expect.assertions(2);
-      const steps = [{ label: 'a', owner: BOB }, { label: 'b', owner: CAROL }, { label: 'c' }];
-      await setAlice({ steps });
-
-      await expect(save({ steps: sent })).rejects.toMatchObject({
-        status: 400, message: expect.stringContaining(REFUSED),
-      });
-      expect(await storedAt('steps')).toStrictEqual(steps);
-    });
-
-    it('saves such a list left as it was served, whatever is sent for its empty fields', async () => {
-      expect.assertions(2);
-      const lines = [{ _id: LINE, quantity: 1, members: [{ owner: BOB }, { owner: CAROL }] }];
-      const steps = [{ label: 'a', owner: BOB }, { label: 'a', owner: EVE }, { label: 'b' }];
-      await setAlice({ lines, steps });
-
-      await save({
-        lines: [{ _id: LINE, quantity: 5, members: [{ owner: null }, { owner: CAROL }] }],
-        steps: [{ label: 'a' }, { label: 'a', owner: null, group: null }, { owner: null, label: 'b' }],
-      });
-
-      expect((await storedAt('lines'))[0]).toMatchObject({ quantity: 5, members: lines[0].members });
-      expect((await storedAt('steps')).map(({ owner = null }) => owner)).toStrictEqual([BOB, EVE, null]);
-    });
-
-    it('refuses such elements exchanged that only the id of what they hold tells apart', async () => {
-      expect.assertions(2);
-      const seats = [CAROL, DAVE].map((client, index) => ({
-        role: 'a', client: { _id: client }, by: { owner: [BOB, EVE][index] },
-      }));
-      await setAlice({ seats });
-      const [one, other] = seats.map(({ by, ...seat }) => ({ ...seat, by: { owner: null } }));
-
-      await expect(save({ seats: [other, one] })).rejects.toMatchObject({ status: 400 });
-      await save({ seats: [one, other] });
-
-      expect((await storedAt('seats')).map(({ by }) => by.owner)).toStrictEqual([BOB, EVE]);
-    });
-
-    it.each([
-      ['emptied', []], ['cleared', null], ['one element removed', [{ owner: null }]],
-    ])('refuses such a list %s when nothing of its elements is served', async (_name, sent) => {
-      expect.assertions(2);
-      const steps = [{ owner: BOB }, { owner: EVE }];
-      await setAlice({ steps });
-
-      expect(await refusal({ steps: sent })).toContain(REFUSED);
-      expect(await storedAt('steps')).toStrictEqual(steps);
-    });
-
-    it('keeps the keys of an unchanged list sent without its undeclared fields', async () => {
+      ['friends', 'a key added', [CAROL, DAVE]],
+      ['friends', 'emptied', []],
+      ['friends', 'cleared', null],
+      ['friends', 'the hidden key sent', [BOB, CAROL]],
+      ['lines', 'a plain value edited beside the hidden key', [{ _id: LINE, quantity: 5 }, hiding.lines[1]]],
+      ['lines', 'another row edited', [{ _id: LINE, quantity: 1 }, { ...hiding.lines[1], quantity: 5 }]],
+      ['lines', 'its rows moved', [hiding.lines[1], { _id: LINE, quantity: 1 }]],
+      ['lines', 'a row removed', [hiding.lines[1]]],
+      ['steps', 'a row without an id edited', [{ label: 'z' }, { label: 'b' }]],
+      ['steps', 'a row without an id added', [{ label: 'a' }, { label: 'b' }, { label: 'c' }]],
+      ['sub', 'a plain value edited', { extra: { code: 'xyz' }, qty: 2 }],
+      ['sub', 'cleared', null],
+      ['roles', 'an entry removed', {}],
+      ['events', 'another kind given', [{ kind: 'Noted', label: 'x' }]],
+      ['grid', 'a list of its own edited', [[CAROL], [DAVE]]],
+      ['desks', 'an entry of an entry edited', { a: { b: { label: 'z' } } }],
+    ])('refuses to edit %s holding a hidden key: %s', async (field, _name, sent) => {
       expect.assertions(3);
-      await setAlice({ steps: [{ label: 'a', owner: BOB }, { label: 'a', owner: EVE }] });
+      await setAlice(hiding);
+      const before = await storedAt(field);
+
+      await expect(save({ age: 40, [field]: sent }))
+        .rejects.toMatchObject({ status: 400, message: messageFor(field) });
+      expect(await storedAt(field)).toStrictEqual(before);
+      expect(await storedAt('age')).toBeNull();
+    });
+
+    it.each([
+      ['lines.$[].quantity', 'lines', 5],
+      ['lines.$[].owner', 'lines', null],
+      ['lines.1.quantity', 'lines', 5],
+      ['friends.0', 'friends', DAVE],
+      ['sub.qty', 'sub', 5],
+      ['sub.extra.owner', 'sub', CAROL],
+      ['events.0.kind', 'events', 'Noted'],
+      ['desks.a.b.label', 'desks', 'z'],
+      ['years.2024.roles.peer', 'years', null],
+    ])('refuses to edit %s by its path', async (name, field, sent) => {
+      expect.assertions(2);
+      await setAlice(hiding);
+      const before = await storedAt(field);
+
+      await expect(save({ [name]: sent }))
+        .rejects.toMatchObject({ status: 400, message: messageFor(field) });
+      expect(await storedAt(field)).toStrictEqual(before);
+    });
+
+    it('leaves as stored the fields sent back as they were served, and saves the others', async () => {
+      expect.assertions(3);
+      await setAlice(hiding);
+      const names = Object.keys(hiding);
+      const before = await Promise.all(names.map(storedAt));
+      const [record] = await redactCopies(Client, [await Client.findById(ALICE).lean()], user);
+      const served = _.pick(json(record), names);
+
+      expect(JSON.stringify(served)).not.toContain(BOB);
+
+      await save({ ...served, age: 40, meta: { note: 'edited' } });
+
+      expect(await Promise.all(names.map(storedAt))).toStrictEqual(before);
+      expect([await storedAt('age'), await storedAt('meta')]).toStrictEqual([40, { note: 'edited' }]);
+    });
+
+    it.each([
+      ['without the ids of its rows', { lines: [{ quantity: 1 }, { owner: CAROL, quantity: 2 }] }],
+      ['with its empty fields', { steps: [{ label: 'a', owner: null, group: null }, { label: 'b', rank: null }] }],
+      ['with an empty list or object for a missing one', {
+        sub: {
+          extra: { code: 'xyz' }, qty: 1, rows: [], data: {},
+        },
+      }],
+      ['by the path of a hidden key', { 'sub.extra.owner': null }],
+    ])('reads as unchanged a field sent back %s', async (_name, sent) => {
+      expect.assertions(1);
+      await setAlice(hiding);
+      const names = ['lines', 'steps', 'sub'];
+      const before = await Promise.all(names.map(storedAt));
+
+      await save(sent);
+
+      expect(await Promise.all(names.map(storedAt))).toStrictEqual(before);
+    });
+
+    it('leaves as stored a field whose undeclared fields are not sent back', async () => {
+      expect.assertions(2);
+      await setAlice({ steps: hiding.steps });
       await Client.collection.updateOne({ name: 'Alice' }, { $set: { 'steps.0.old': 'x' } });
 
-      expect(await refusal({ steps: [{ label: 'a', owner: null }, { owner: null }] }))
-        .toContain(REFUSED);
-      expect(await refusal({ steps: [{ label: 'a', old: 'y' }, { label: 'a' }] }))
-        .toContain(REFUSED);
+      await save({ steps: [{ label: 'a' }, { label: 'b' }] });
 
-      await save({ steps: [{ label: 'a', owner: null }, { label: 'a', owner: null }] });
-
-      expect((await storedAt('steps')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE]);
-    });
-
-    it('keeps the undeclared fields of an unchanged list sent without them', async () => {
-      expect.assertions(2);
-      const rows = [{ kind: 'Tied', tie: BOB, label: 'a' }, { kind: 'Noted', tie: 'text', label: 'z' }];
-      await setAlice({ events: rows });
-      const before = await storedAt('events');
-
-      await save({ events: [{ kind: 'Tied', label: 'a' }, { kind: 'Noted', label: 'z' }] });
-
-      expect(before[1]).toMatchObject({ tie: 'text' });
-      expect(await storedAt('events')).toStrictEqual(before);
-    });
-
-    it('answers alike whatever key is sent beside a value not valid any more', async () => {
-      expect.assertions(3);
-      const sub = { extra: { code: 'abc' }, qty: 'old' };
-      await Client.collection.updateOne({ name: 'Alice' }, { $set: { sub } });
-
-      const [one, other] = [
-        await refusal({ sub: { extra: { code: 'abc' }, qty: 'old' } }),
-        await refusal({ sub: { extra: { code: 'nope' }, qty: 'old' } }),
-      ];
-
-      expect(one).toContain('is not valid');
-      expect(one).toStrictEqual(other);
-      expect(await storedAt('sub')).toStrictEqual(sub);
-    });
-
-    it('saves a value of any type as sent beside a hidden key', async () => {
-      expect.assertions(1);
-      await setAlice({ sub: { extra: { owner: BOB }, data: [1, 2] } });
-
-      await save({ sub: { extra: { owner: null }, data: { a: 1 } } });
-
-      expect(await storedAt('sub')).toStrictEqual({ extra: { owner: BOB }, data: { a: 1 } });
-    });
-
-    it('empties the rows of an object sent back as null', async () => {
-      expect.assertions(1);
-      const rows = [{ _id: BOB, owner: BOB, label: 'a' }, { _id: CAROL, owner: CAROL, label: 'b' }];
-      await setAlice({ sub: { extra: { owner: BOB }, qty: 1, rows } });
-
-      await save({ sub: null });
-
-      expect(await storedAt('sub')).toStrictEqual({ extra: { owner: BOB } });
-    });
-
-    it('empties what is shown of a flattened object sent back as null', async () => {
-      expect.assertions(1);
-      const { _id } = await Flat.create({
-        details: { owner: BOB, pals: [BOB, CAROL], note: 'n' },
-        info: {
-          _id: CAROL, kind: 'Linked', on: BOB, text: 't',
-        },
-      });
-      const sent = { details: null, info: null };
-
-      await new ResourceUpdater(Flat, { timezone, recordId: String(_id) }, sent, user).perform();
-
-      expect(json(await Flat.findById(_id).select('-_id -__v').lean())).toStrictEqual({
-        details: { owner: BOB, pals: [BOB], note: null },
-        info: {
-          _id: CAROL, kind: 'Linked', on: BOB, text: null,
-        },
-      });
+      expect((await storedAt('steps'))[0]).toStrictEqual({ label: 'a', owner: BOB, old: 'x' });
+      expect(await refusal({ steps: [{ label: 'a', old: 'y' }, { label: 'b' }] })).toContain('"steps"');
     });
 
     it.each([
-      ['sent back as null', { other: null }, { owner: BOB, deep: { owner: BOB }, roles: { boss: BOB } }],
-      ['holding one sent back as null', { other: { owner: null, note: 'z', deep: null } },
-        {
-          owner: BOB, note: 'z', deep: { owner: BOB }, roles: { boss: BOB, peer: CAROL },
-        }],
-    ])('empties what is shown of an object %s, beside a flattened one', async (_name, sent, expected) => {
+      ['a list of keys', 'friends', [CAROL, DAVE], [DAVE]],
+      ['a key in a row without an id', 'steps', [{ label: 'a', owner: CAROL }, { label: 'b' }], [{ label: 'z', owner: DAVE }]],
+      ['a key cleared', 'sub', { extra: { owner: CAROL }, qty: 1 }, { extra: { owner: null }, qty: 2 }],
+      ['another kind', 'events', [{ kind: 'Owned', label: 'x', target: CAROL }], [{ kind: 'Noted', label: 'x' }]],
+      ['a map', 'years', { 2024: { roles: { boss: CAROL, peer: DAVE } } }, { 2024: { roles: { peer: DAVE } } }],
+    ])('saves %s as sent when the field hides nothing', async (_name, field, stored, sent) => {
       expect.assertions(1);
-      const held = { owner: BOB, note: 'n' };
-      const { _id } = await Flat.create({
-        other: { ...held, deep: held, roles: { boss: BOB, peer: CAROL } },
-      });
+      await setAlice({ ...hiding, [field]: stored });
 
-      await new ResourceUpdater(Flat, { timezone, recordId: String(_id) }, sent, user).perform();
+      await save({ [field]: sent });
 
-      expect(json(await Flat.findById(_id).lean()).other).toStrictEqual(expected);
+      expect(await storedAt(field)).toStrictEqual(sent);
+    });
+
+    it('refuses to edit any row of a list holding a hidden key, not a row left as it was', async () => {
+      expect.assertions(4);
+      await setAlice(hiding);
+      const before = await storedAt('lines');
+
+      await expect(saveRow('0', { quantity: 5 })).rejects.toMatchObject({ status: 400, message: messageFor('lines') });
+      await expect(saveRow('1', { quantity: 5 })).rejects.toMatchObject({ status: 400, message: messageFor('lines') });
+
+      await saveRow('0', { _id: LINE, owner: null, quantity: 1 });
+
+      expect(await storedAt('lines')).toStrictEqual(before);
+
+      await setAlice({ lines: [hiding.lines[1]] });
+      await saveRow('0', { owner: DAVE, quantity: 5 });
+
+      expect((await storedAt('lines'))[0]).toMatchObject({ owner: DAVE, quantity: 5 });
+    });
+
+    it('saves an element as sent, and throws the error as it is, without a user', async () => {
+      expect.assertions(2);
+      await setAlice({ lines: [{ owner: BOB, quantity: 1 }] });
+      const update = (line) => new EmbeddedDocumentUpdater(
+        Client, { recordId: ALICE, recordIndex: '0' }, 'lines', line,
+      ).perform();
+
+      await update({ owner: null, quantity: 2 });
+
+      expect(await storedAt('lines')).toMatchObject([{ owner: null, quantity: 2 }]);
+      await expect(update({ quantity: 'many' })).rejects.toThrow('Cast to Number failed for value "many"');
+    });
+
+    it('edits the other fields of a flattened object', async () => {
+      expect.assertions(3);
+      const { _id } = await Flat.create({ details: { owner: BOB, pals: [BOB, CAROL], note: 'n' } });
+
+      await saveFlat(_id, { details: { note: 'edited', pals: [CAROL] } });
+
+      const { details } = json(await Flat.findById(_id).lean());
+
+      expect(details).toMatchObject({ owner: BOB, pals: [BOB, CAROL], note: 'edited' });
+      await expect(saveFlat(_id, { details: { note: 'z', pals: [] } }))
+        .rejects.toMatchObject({ status: 400, message: messageFor('details.pals') });
+      await expect(saveFlat(_id, { details: null }))
+        .rejects.toMatchObject({ status: 400, message: messageFor('details') });
+    });
+
+    it('refuses another kind for a flattened object holding a hidden key', async () => {
+      expect.assertions(3);
+      const { _id } = await Flat.create({ info: { kind: 'Linked', on: BOB, text: 't' } });
+      const infoOf = async () => json(await Flat.findById(_id).lean()).info;
+
+      await expect(saveFlat(_id, { info: { kind: 'Bare' } })).rejects.toMatchObject({ status: 400 });
+      expect(await infoOf()).toMatchObject({ kind: 'Linked', on: BOB });
+
+      await Flat.collection.updateOne({ _id }, { $set: { 'info.on': new mongoose.Types.ObjectId(CAROL) } });
+      await saveFlat(_id, { info: { kind: 'Bare' } });
+
+      expect(await infoOf()).toMatchObject({ kind: 'Bare' });
     });
 
     it('saves a date and an id beside a flattened object', async () => {
       expect.assertions(1);
       const { _id } = await Flat.create({ details: { note: 'n' } });
-      const sent = { made: new Date(0), maker: new mongoose.Types.ObjectId(CAROL) };
 
-      await new ResourceUpdater(Flat, { timezone, recordId: String(_id) }, sent, user).perform();
+      await saveFlat(_id, { made: new Date(0), maker: new mongoose.Types.ObjectId(CAROL) });
 
       expect(json(await Flat.findById(_id).lean()))
         .toMatchObject({ made: '1970-01-01T00:00:00.000Z', maker: CAROL });
     });
 
-    it('removes an entry of a map held under a number', async () => {
-      expect.assertions(1);
-      await setAlice({ years: { 2024: { roles: { boss: BOB, peer: CAROL, other: DAVE } } } });
-
-      await save({ years: { 2024: { roles: { other: DAVE } } } });
-
-      expect(await storedAt('years')).toStrictEqual({ 2024: { roles: { boss: BOB, other: DAVE } } });
-    });
-
-    it('saves a plain field of every row by its path', async () => {
-      expect.assertions(1);
-      await setAlice({ lines: [{ _id: LINE, owner: BOB, quantity: 1 }] });
-
-      await save({ 'lines.$[].quantity': 5 });
-
-      expect(await storedAt('lines')).toMatchObject([{ owner: BOB, quantity: 5 }]);
-    });
-
-    it.each([
-      ['a key', 'halls', { a: { x: BOB } }, { 'halls.a.x': null }, { a: { x: BOB } }],
-      ['a key of an object', 'desks', { a: { x: { owner: BOB } } }, { 'desks.a.x.owner': null }, { a: { x: { owner: BOB } } }],
-      ['a whole object', 'desks', { a: { x: { owner: BOB, label: 'a' } } }, { 'desks.a.x': { label: 'z' } }, { a: { x: { owner: BOB, label: 'z' } } }],
-      ['a nested object', 'desks', { a: { x: { meta: { owner: BOB } } } }, { 'desks.a.x.meta': {} }, { a: { x: { meta: { owner: BOB } } } }],
-      ['a plain field', 'desks', { a: { x: { owner: BOB, label: 'a' } } }, { 'desks.a.x.label': 'z' }, { a: { x: { owner: BOB, label: 'z' } } }],
-    ])('keeps the hidden keys of a map of maps when saving %s by its path', async (_name, field, stored, sent, expected) => {
-      expect.assertions(1);
-      await setAlice({ [field]: stored });
-
-      await save(sent);
-
-      expect(await storedAt(field)).toStrictEqual(expected);
-    });
-
-    it('saves a plain field of every row of a list of lists by its path', async () => {
-      expect.assertions(2);
-      await setAlice({ matrix: [[{ owner: BOB, label: 'a' }]] });
-
-      await save({ 'matrix.$[].$[].label': 'z' });
-
-      expect(await storedAt('matrix')).toStrictEqual([[{ owner: BOB, label: 'z' }]]);
-      expect(await refusal({ 'matrix.$[].$[].owner': null })).toContain(REFUSED);
-    });
-
-    it('keeps the hidden keys of a list of lists saved by its places', async () => {
-      expect.assertions(4);
-      await setAlice({ matrix: [[{ owner: BOB, label: 'a' }]], grid: [[BOB]] });
-
-      await save({ 'matrix.0.0.owner': null, 'matrix.0.0.label': 'b' });
-
-      expect(await storedAt('matrix')).toStrictEqual([[{ owner: BOB, label: 'b' }]]);
-      await expect(saveRow('grid', '0', { 0: null })).rejects.toMatchObject({ status: 400 });
-      await expect(saveRow('matrix', '0', { 0: { label: 'c' } })).rejects.toMatchObject({ status: 400 });
-      expect(await storedAt('grid')).toStrictEqual([[BOB]]);
-    });
-
-    it('keeps the hidden keys of a map held under a number, saved by its path', async () => {
-      expect.assertions(1);
-      await setAlice({ years: { 2024: { roles: { boss: BOB } } } });
-
-      await save({ 'years.2024.roles': null });
-
-      expect(await storedAt('years')).toStrictEqual({ 2024: { roles: { boss: BOB } } });
-    });
-
-    it('keeps the hidden keys of an object sent back as null', async () => {
-      expect.assertions(2);
-      await setAlice({ seats: [{ role: 'a', by: { owner: BOB } }], sub: { extra: { owner: EVE } } });
-
-      await save({ seats: [{ role: 'a', by: null }], sub: null });
-
-      expect((await storedAt('seats'))[0].by.owner).toBe(BOB);
-      expect((await storedAt('sub')).extra.owner).toBe(EVE);
-    });
-
-    it.each([
-      ['a subdocument', (key) => ({ sub: { pals: [key], qty: 'zz' } })],
-      ['a list of a subdocument', (key) => ({ sub: { pals: [key, 'zz'] } })],
-      ['a list of a subdocument sent by its path', (key) => ({ 'sub.pals': [key, 'zz'] })],
-      ['a subdocument beside a field of the same name', (key) => ({ pals: [CAROL], sub: { pals: [key, 'zz'] } })],
-      ['a map of lists', (key) => ({ teams: { red: [key, 'zz'] } })],
-    ])('refuses a value alike whichever key is sent in %s', async (_name, sent) => {
-      expect.assertions(2);
-      await setAlice({ sub: { pals: [BOB] }, teams: { red: [BOB] } });
-
-      const answer = await refusal(sent(BOB));
-
-      expect(answer).toMatch(/The value of ".*" is not valid\.$/);
-      expect(await refusal(sent(EVE))).toBe(answer);
-    });
-
-    it.each([
-      ['a place', { 'friends.0': DAVE }], ['a place, emptied', { 'friends.0': null }],
-      ['every place', { 'friends.$[]': DAVE }], ['every row', { 'steps.$[]': { label: 'x' } }],
-      ['a single value for rows', { steps: { label: 'x' } }],
-    ])('refuses to save over the hidden keys of a list by %s', async (_name, sent) => {
-      expect.assertions(3);
-      await setAlice({ friends: [BOB, CAROL], steps: [{ owner: BOB }, { owner: EVE }] });
-
-      expect(await refusal(sent)).toContain(REFUSED);
-      expect(await storedAt('friends')).toStrictEqual([BOB, CAROL]);
-      expect((await storedAt('steps')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE]);
-    });
-
-    it('keeps the hidden keys of a list saved as a single value', async () => {
-      expect.assertions(2);
-      await setAlice({ friends: [BOB, CAROL], teams: { red: [BOB, CAROL] } });
-
-      await save({ friends: DAVE, teams: { red: DAVE } });
-
-      expect(await storedAt('friends')).toStrictEqual([BOB, DAVE]);
-      expect(await storedAt('teams')).toStrictEqual({ red: [BOB, DAVE] });
-    });
-
-    it('keeps the hidden key named by its path in a row', async () => {
-      expect.assertions(1);
-      await setAlice({ lines: [{ extra: { owner: BOB, code: 'x' } }] });
-
-      await saveRow('lines', '0', { 'extra.owner': null, 'extra.code': 'y' });
-
-      expect((await storedAt('lines'))[0].extra).toStrictEqual({ owner: BOB, code: 'y' });
-    });
-
-    it('keeps the hidden key and the kind of an object of a map not sent back', async () => {
-      expect.assertions(1);
-      await setAlice({ spots: { desk: { kind: 'Owned', label: 'a', target: BOB }, door: { kind: 'Owned', label: 'b', target: CAROL } } });
-
-      await save({ spots: {} });
-
-      expect(await storedAt('spots')).toStrictEqual({ desk: { kind: 'Owned', target: BOB } });
-    });
-
     it('reads a scope at save time in the timezone of the user', async () => {
-      expect.assertions(2);
+      expect.assertions(1);
       const params = { timezone: 'Pacific/Kiritimati', recordId: ALICE };
       const now = moment.tz(moment().format('YYYY-MM-DD'), params.timezone).hour(12);
       scopes.ErClient = { field: 'seen', operator: 'today', value: null };
       await Client.updateOne({ _id: BOB }, { seen: now.clone().startOf('day').add(1, 'minute') });
       await Client.updateOne({ _id: EVE }, { seen: now.clone().endOf('day').subtract(1, 'minute') });
-      const lines = [{ _id: ALICE, owner: BOB }, { _id: CAROL, owner: EVE }];
-      const cleared = lines.map((line) => ({ ...line, owner: null }));
-      const owners = async () => (await storedAt('lines')).map(({ owner }) => owner);
+      await setAlice({ friends: [BOB, EVE], seen: now });
 
-      await setAlice({ lines, seen: now });
-      await new ResourceUpdater(Client, params, { lines: cleared }, user).perform();
+      await new ResourceUpdater(Client, params, { friends: [EVE] }, user).perform();
 
-      expect(await owners()).toStrictEqual([null, null]);
-
-      await setAlice({ lines, seen: now });
-      await new EmbeddedDocumentUpdater(Client, { ...params, recordIndex: '0' }, 'lines', { owner: null }, user).perform();
-      await new EmbeddedDocumentUpdater(Client, { ...params, recordIndex: '1' }, 'lines', { owner: null }, user).perform();
-
-      expect(await owners()).toStrictEqual([null, null]);
+      expect(await storedAt('friends')).toStrictEqual([EVE]);
     });
 
-    it('explains the refusal of a unique index along a list without its hidden key', async () => {
-      expect.assertions(2);
-      await setAlice({ lines: [{ owner: BOB }] });
-      await Client.updateOne({ _id: CAROL }, { lines: [{ owner: BOB }] });
-      await Client.collection.createIndex({ 'lines.owner': 1, name: 1 }, { name: 'er_unique', unique: true });
-
-      const answer = await refusal({ name: 'Carol' });
-      await Client.collection.dropIndex('er_unique');
-
-      expect(answer).toContain('is not valid');
-      expect(answer).not.toContain(BOB);
-    });
-
-    it('refuses such a list alike whichever key is sent', async () => {
-      expect.assertions(2);
-      await setAlice({ steps: [{ label: 'a', owner: BOB }] });
-
-      expect(await refusal({ steps: [{ label: 'x', owner: BOB }] })).toContain(REFUSED);
-      expect(await refusal({ steps: [{ label: 'x', owner: EVE }] })).toContain(REFUSED);
-    });
-
-    it('saves any change of such a list when it holds no hidden key', async () => {
+    it('refuses the edit of a record a hook of the project leaves out', async () => {
       expect.assertions(1);
-      await setAlice({ steps: [{ label: 'a', owner: CAROL }, { label: 'b' }] });
-
-      await save({ steps: [{ label: 'n' }, { label: 'x', owner: CAROL }] });
-
-      expect(await storedAt('steps')).toStrictEqual([{ label: 'n' }, { label: 'x', owner: CAROL }]);
-    });
-
-    it.each([
-      ['left as they are', (rows) => rows, [BOB, EVE]],
-      ['one removed, which nothing tells from the other', ([, second]) => [second], 400],
-    ])('follows elements stored with the same id: %s', async (_name, change, expected) => {
-      expect.assertions(1);
-      const parts = [{ _id: 'p', owner: BOB }, { _id: 'p', owner: EVE }];
-      await setAlice({ parts });
-
-      const error = await save({ parts: change(parts.map((part) => ({ ...part, owner: null }))) })
-        .then(() => null, ({ status }) => status);
-
-      expect(error ?? (await storedAt('parts')).map(({ owner }) => owner))
-        .toStrictEqual(expected);
-    });
-
-    it('leaves a flattened list that is not sent as stored', async () => {
-      expect.assertions(1);
-      const { _id } = await Flat.create({ details: { pals: [BOB, CAROL], note: 'n' } });
-
-      await new ResourceUpdater(
-        Flat, { timezone, recordId: String(_id) }, { details: { note: 'edited' } }, user,
-      ).perform();
-
-      expect(json((await Flat.findById(_id).lean()).details))
-        .toStrictEqual({ pals: [BOB, CAROL], note: 'edited' });
-    });
-
-    it.each([
-      ['a date', [new Date(0), new Date(1)]],
-      ['a number and the text of it', [1, '1']],
-    ])('follows the elements whose id is %s', async (_name, [first, second]) => {
-      expect.assertions(1);
-      await setAlice({ parts: [{ _id: first, owner: BOB }, { _id: second, owner: EVE }] });
-
-      await save(json({ parts: [{ _id: second, owner: null }, { _id: first, owner: null }] }));
-
-      expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([EVE, BOB]);
-    });
-
-    it.each([
-      ['an empty list', [], { boss: BOB }],
-      ['a list of its entries', [['peer', DAVE]], { boss: BOB, peer: DAVE }],
-    ])('keeps the hidden key of a map sent as %s', async (_name, roles, expected) => {
-      expect.assertions(1);
-      await setAlice({ roles: { boss: BOB, peer: CAROL } });
-
-      await save({ roles });
-
-      expect(await storedAt('roles')).toStrictEqual(expected);
-    });
-
-    it('removes an entry left out of a map, and one that holds a visible key alone', async () => {
-      expect.assertions(2);
-      await setAlice({
-        roles: { boss: CAROL, peer: DAVE },
-        spots: { desk: { kind: 'Owned', target: CAROL }, door: { kind: 'Owned', target: DAVE } },
-      });
-
-      await save({ roles: { peer: DAVE }, spots: { door: { kind: 'Owned', target: DAVE } } });
-
-      expect(await storedAt('roles')).toStrictEqual({ peer: DAVE });
-      expect(await storedAt('spots')).toStrictEqual({ door: { kind: 'Owned', target: DAVE } });
-    });
-
-    it('follows an element whose id, a number, is sent back as a text', async () => {
-      expect.assertions(1);
-      await setAlice({ parts: [{ _id: 7, owner: BOB }, { _id: 8, owner: EVE }] });
-
-      await save({ parts: [{ _id: '8' }, { _id: '7' }] });
-
-      expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([EVE, BOB]);
-    });
-
-    it.each([
-      ['a list', (row) => ({ events: [row] }), (row) => saveRow('events', '0', row), ({ events }) => events[0]],
-      ['a map', (row) => ({ spots: { desk: row } }), (row) => save({ spots: { desk: row } }), ({ spots }) => spots.desk],
-    ])('refuses another kind for an object of %s holding a hidden key', async (_name, holding, saveIt, read) => {
-      expect.assertions(3);
-      await setAlice(holding({ kind: 'Owned', label: 'a', target: BOB }));
-
-      await saveIt({ kind: 'Owned', label: 'b', target: null });
-
-      expect(read(json(await Client.findById(ALICE).lean())))
-        .toStrictEqual({ kind: 'Owned', label: 'b', target: BOB });
-
-      await expect(saveIt({ kind: 'Tagged', label: 'c' })).rejects.toMatchObject({
-        status: 400, message: expect.stringContaining('you changed "kind"'),
-      });
-      expect(read(json(await Client.findById(ALICE).lean())))
-        .toStrictEqual({ kind: 'Owned', label: 'b', target: BOB });
-    });
-
-    it('gives another kind to an object holding a visible key', async () => {
-      expect.assertions(1);
-      await setAlice({ events: [{ kind: 'Owned', label: 'a', target: CAROL }] });
-
-      await saveRow('events', '0', { kind: 'Tagged', label: 'b', target: null });
-
-      expect(await storedAt('events')).toStrictEqual([{ kind: 'Tagged', label: 'b', target: null }]);
-    });
-
-    it('refuses the kind of an object saved by itself when it holds a hidden key', async () => {
-      expect.assertions(2);
-      const flat = await Flat.create({ info: { kind: 'Linked', text: 'a', on: BOB } });
-      const saveFlat = (values) => new ResourceUpdater(
-        Flat, { timezone, recordId: String(flat._id) }, values, user,
-      ).perform();
-
-      await expect(saveFlat({ 'info.kind': 'Bare' })).rejects.toMatchObject({ status: 400 });
-      expect(json(await Flat.findById(flat._id).lean()).info).toMatchObject({ kind: 'Linked', text: 'a', on: BOB });
-    });
-
-    it('saves the kind of an object by itself when it holds a visible key', async () => {
-      expect.assertions(1);
-      const flat = await Flat.create({ info: { kind: 'Linked', text: 'a', on: CAROL } });
-
-      await new ResourceUpdater(
-        Flat, { timezone, recordId: String(flat._id) }, { 'info.kind': 'Bare' }, user,
-      ).perform();
-
-      expect(json(await Flat.findById(flat._id).lean()).info).toMatchObject({ kind: 'Bare', text: 'a' });
-    });
-
-    it('changes the kind of an object for custom code that sends its hidden key back', async () => {
-      expect.assertions(2);
-      await setAlice({ spots: { desk: { kind: 'Owned', target: BOB } } });
-      const saveAll = (values) => new ResourceUpdater(
-        Client, { timezone, recordId: ALICE }, values, user, { redactRelatedRecords: false },
-      ).perform();
-
-      await expect(saveAll({ spots: { desk: { kind: 'Given' } } })).rejects.toMatchObject({ status: 400 });
-
-      await saveAll({ spots: { desk: { kind: 'Given', target: BOB } } });
-
-      expect(await storedAt('spots')).toStrictEqual({ desk: { kind: 'Given', target: BOB } });
-    });
-
-    it('keeps the hidden key of an object of no kind sent back with an empty one', async () => {
-      expect.assertions(1);
-      await setAlice({ events: [{ label: 'a', by: BOB }] });
-
-      await saveRow('events', '0', { label: 'edited', kind: null, by: null });
-
-      expect((await storedAt('events'))[0]).toMatchObject({ label: 'edited', by: BOB });
-    });
-
-    it('does not write a hidden key in the refusal of an element of a list', async () => {
-      expect.assertions(2);
-      await setAlice({ lines: [{ extra: { owner: BOB }, members: [{ owner: BOB }] }] });
-      const update = (line) => new EmbeddedDocumentUpdater(
-        Client, { timezone, recordId: ALICE, recordIndex: '0' }, 'lines', line, user,
-      ).perform().catch(({ name, message }) => `${name}: ${message}`);
-
-      expect(await update({ extra: { owner: null, code: { a: 1 } } }))
-        .toBe('CastError: The value of "extra.code" is not valid.');
-      expect(await update({ quantity: 'many' })).toContain('many');
-    });
-
-    it('does not write the hidden key of the record in the refusal of an element', async () => {
-      expect.assertions(2);
-      await setAlice({ friends: [BOB], lines: [{ quantity: 1 }] });
-      const refused = Object.assign(new Error(`dup key: { friends: ObjectId('${BOB}') }`), {
-        code: 11000, keyPattern: { friends: 1, 'lines.quantity': 1 },
-      });
-      hookError = refused;
-
-      const { message } = await new EmbeddedDocumentUpdater(
-        Client, { timezone, recordId: ALICE, recordIndex: '0' }, 'lines', { friends: 'f', quantity: 2 }, user,
-      ).perform().catch((error) => error);
-      hookError = null;
-
-      expect(message).not.toContain(BOB);
-      expect(message).toBe('The value of "friends, lines.quantity" is not valid.');
-    });
-
-    it('keeps the hidden keys of a list of several kinds of objects', async () => {
-      expect.assertions(1);
-      const events = [{ kind: 'Owned', target: BOB }, { kind: 'Scored', score: 1 }, { kind: 'Tagged', target: 'x' }];
-      await setAlice({ events });
-
-      await save({
-        events: [{ kind: 'Owned', target: null }, { kind: 'Scored', score: null }, { kind: 'Tagged', target: 'x' }],
-      });
-
-      expect(await storedAt('events')).toStrictEqual(events);
-    });
-
-    it.each([
-      ['a list', (key) => ({ friends: [key, 'zz'] })],
-      ['a list beside another field', (key) => ({ friends: [key, 'zz'], meta: { owner: null, note: 'n' } })],
-      ['a list, twice', (key) => ({ friends: ['zz', key, key] })],
-    ])('explains a refused save alike whichever key is sent: %s', async (_name, values) => {
-      expect.assertions(2);
-      await setAlice({ friends: [BOB], meta: { owner: BOB, note: 'n' } });
-
-      expect(await refusal(values(BOB))).toBe('CastError: The value of "friends" is not valid.');
-      expect(await refusal(values(EVE))).toBe('CastError: The value of "friends" is not valid.');
-    });
-
-    it('explains the refusal of a unique index alike whichever key is sent in a list', async () => {
-      expect.assertions(1);
-      await setAlice({ friends: [BOB] });
-      await Client.updateOne({ _id: CAROL }, { friends: [BOB, EVE] });
-      await Client.collection.createIndex({ friends: 1, name: 1 }, { name: 'er_unique', unique: true });
-
-      const refusals = [
-        await refusal({ friends: [BOB], name: 'Carol' }), await refusal({ friends: [EVE], name: 'Carol' }),
-      ];
-      await Client.collection.dropIndex('er_unique');
-
-      expect(refusals).toStrictEqual(Array(2).fill('MongoServerError: The value of "friends, name" is not valid.'));
-    });
-
-    it('explains the refusal of an element alike whichever key is sent', async () => {
-      expect.assertions(2);
-      await setAlice({ groups: [{ pals: [BOB] }] });
-      const refusalOf = (key) => new EmbeddedDocumentUpdater(
-        Client, { timezone, recordId: ALICE, recordIndex: '0' }, 'groups', { pals: [key, 'zz'] }, user,
-      ).perform().catch(({ message }) => message);
-
-      expect(await refusalOf(BOB)).toBe('The value of "pals" is not valid.');
-      expect(await refusalOf(EVE)).toBe('The value of "pals" is not valid.');
-    });
-
-    it('explains the refusal of another field of an element alike whichever key is sent', async () => {
-      expect.assertions(2);
-      await setAlice({ groups: [{ pals: [BOB], label: 'a' }] });
-      const refusalOf = (key) => saveRow('groups', '0', { pals: [key], label: { a: 1 } })
-        .catch(({ message }) => message);
-
-      expect(await refusalOf(BOB)).toBe('The value of "label" is not valid.');
-      expect(await refusalOf(EVE)).toBe('The value of "label" is not valid.');
-    });
-
-    it('keeps the hidden keys of a record a hook of the project leaves out', async () => {
-      expect.assertions(1);
-      await setAlice({ meta: { owner: BOB, note: 'n' } });
+      await setAlice(hiding);
       isLeftOutByHook = true;
 
-      await save({ meta: { owner: null, note: 'edited' } });
-      isLeftOutByHook = false;
-
-      expect(await storedAt('meta')).toStrictEqual({ owner: BOB, note: 'edited' });
+      expect(await refusal({ friends: [] })).toContain('"friends"');
     });
 
     it.each([
-      [EVE, 'Error: The value of "meta.owner, name" is not valid.'],
+      [EVE, 'The changes could not be saved.'],
       [CAROL, expect.stringContaining('E11000 duplicate key error')],
-    ])('explains the refusal of a unique index on a key not sent: %s', async (owner, expected) => {
-      expect.assertions(2);
+    ])('answers the refusal of a unique index without a hidden key: %s', async (owner, expected) => {
+      expect.assertions(1);
+      jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
       await Client.updateMany({ name: { $in: ['Alice', 'Carol'] } }, { 'meta.owner': owner });
       await Client.collection.createIndex(
         { 'meta.owner': 1, name: 1 },
         { name: 'er_unique', unique: true, partialFilterExpression: { 'meta.owner': { $exists: true } } },
       );
 
-      const error = await save({ name: 'Carol' }).catch((refused) => refused);
+      const { code, message } = await save({ name: 'Carol' }).catch((error) => error);
       await Client.collection.dropIndex('er_unique');
 
-      expect(`Error: ${error.message}`).toStrictEqual(expected);
-      expect(error.code).toBe(11000);
+      expect({ code, message }).toStrictEqual({ code: 11000, message: expected });
     });
 
-    it('keeps the hidden key of the one element saved', async () => {
-      expect.assertions(1);
-      await setAlice({
-        lines: [{ _id: LINE, owner: BOB, quantity: 1 }, { owner: CAROL, quantity: 2 }],
-      });
-      const saveLine = (recordIndex, line) => new EmbeddedDocumentUpdater(
-        Client, { timezone, recordId: ALICE, recordIndex }, 'lines', line, user,
+    it('keeps the error a hook throws and the reason of a missing field', async () => {
+      expect.assertions(2);
+      await setAlice(hiding);
+
+      expect(await refusal({ meta: { owner: null } })).toContain('Path `meta.note` is required');
+
+      hookError = new Error('Locked by accounting');
+
+      expect(await refusal({ age: 40 })).toBe('Error: Locked by accounting');
+    });
+
+    it('holds custom code to the same rule, whether it sends what is stored or served', async () => {
+      expect.assertions(3);
+      const saveAsCustom = (values) => new ResourceUpdater(
+        Client, { timezone, recordId: ALICE }, values, user, { redactRelatedRecords: false },
       ).perform();
-
-      await saveLine('0', { owner: null, quantity: 5 });
-      await saveLine('1', { owner: null, quantity: 6 });
-
-      expect((await storedAt('lines')).map(({ owner, quantity }) => [owner, quantity]))
-        .toStrictEqual([[BOB, 5], [null, 6]]);
-    });
-
-    it('keeps the hidden key on the first of two elements sent with the same id', async () => {
-      expect.assertions(1);
-      await setAlice({ lines: [{ _id: LINE, owner: BOB, quantity: 1 }] });
-
-      await save({
-        lines: [{ _id: LINE, owner: null, quantity: 1 }, { _id: LINE, owner: null, quantity: 5 }],
-      });
-
-      expect((await storedAt('lines')).map(({ owner }) => owner)).toStrictEqual([BOB, null]);
-    });
-
-    it('follows the elements without ids of a list where others have one', async () => {
-      expect.assertions(1);
-      await Client.collection.updateOne({ _id: new mongoose.Types.ObjectId(ALICE) }, {
-        $set: {
-          parts: [{ owner: new mongoose.Types.ObjectId(BOB) },
-            { _id: 'p', owner: new mongoose.Types.ObjectId(EVE) }],
-        },
-      });
-
-      await save({ parts: [{ owner: null }, { _id: 'p', owner: null }] });
-
-      expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([BOB, EVE]);
-    });
-
-    it('follows elements whose ids are objects', async () => {
-      expect.assertions(1);
-      const [first, second] = [ALICE, CAROL].map((id) => ({ a: new mongoose.Types.ObjectId(id) }));
-      await setAlice({ parts: [{ _id: first, owner: BOB }, { _id: second, owner: EVE }] });
-
-      await save({
-        parts: [{ _id: { a: CAROL }, owner: null }, { _id: { a: ALICE }, owner: null }],
-      });
-
-      expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([EVE, BOB]);
-    });
-
-    it('keeps the hidden keys of a map declaring the reference itself', async () => {
-      expect.assertions(1);
-      await setAlice({ roles: { boss: BOB, peer: CAROL } });
-
-      await save({ roles: { boss: null, peer: DAVE } });
-
-      expect(await storedAt('roles')).toStrictEqual({ boss: BOB, peer: DAVE });
-    });
-
-    it('keeps the hidden keys of a list of keys that are objects', async () => {
-      expect.assertions(1);
-      await setAlice({ pairs: [{ a: 1 }, { a: 2 }] });
-
-      await save({ pairs: [{ a: 2 }] });
-
-      expect(await storedAt('pairs')).toStrictEqual([{ a: 1 }, { a: 2 }]);
-    });
-
-    it('answers a refused value without what was put back beside it', async () => {
-      expect.assertions(2);
-      await setAlice({
-        lines: [{
-          _id: LINE, quantity: 1, day: new Date(1e12), members: [{ owner: BOB }],
-        }],
-      });
-      const expected = 'CastError: The value of "lines" is not valid.';
-
-      expect(await refusal({ lines: [{ _id: LINE, quantity: 'zz' }] })).toBe(expected);
-      expect(await refusal({
-        lines: [{
-          _id: LINE, quantity: 'zz', day: null, members: [{ owner: null }],
-        }],
-      })).toBe(expected);
-    });
-
-    it('explains the refusal of a value sent beside a list holding a hidden key', async () => {
-      expect.assertions(1);
-      await setAlice({ numbers: [1, 2] });
-
-      expect(await refusal({ numbers: [2], age: 10 }))
-        .toContain('Path `age` (10) is less than minimum allowed value (18)');
-    });
-  });
-
-  it('keeps the error a hook throws and the reason of a missing field', async () => {
-    expect.assertions(2);
-    await setAlice({ friends: [BOB, CAROL], 'meta.owner': BOB });
-
-    expect(await refusal({ meta: { owner: null } })).toContain('Path `meta.note` is required');
-
-    hookError = new Error('Locked by accounting');
-
-    expect(await refusal({ friends: [CAROL] })).toBe('Error: Locked by accounting');
-  });
-
-  describe('when custom code saves what it read as stored', () => {
-    const saveAsCustom = (values) => new ResourceUpdater(
-      Client, { timezone, recordId: ALICE }, values, user, { redactRelatedRecords: false },
-    ).perform();
-    const steps = [{ label: 'a', owner: BOB }, { label: 'b', owner: EVE }, { label: 'c', owner: CAROL }, { label: 'd' }];
-    const [a, b, c, d] = steps;
-
-    it.each([
-      ['unchanged', steps, steps],
-      ['all edited', steps.map((step) => ({ ...step, group: 'x' })), steps.map((step) => ({ ...step, group: 'x' }))],
-      ['one without a hidden key removed', [{ ...b, label: 'x' }, a, d], [{ ...b, label: 'x' }, a, d]],
-      ['reordered', [d, c, b, a], [d, c, b, a]],
-      ['one added', [{ label: 'new' }, ...steps], [{ label: 'new' }, ...steps]],
-    ])('saves a list without ids %s', async (_name, sent, expected) => {
-      expect.assertions(1);
-      await setAlice({ steps });
-
-      await saveAsCustom({ steps: sent });
-
-      expect(await storedAt('steps')).toStrictEqual(expected);
-    });
-
-    it('tells a hidden key from another field of the same value', async () => {
-      expect.assertions(2);
-      await setAlice({ seats: [{ num: 1, qty: 1 }] });
-
-      await saveAsCustom({ seats: [{ num: 1, qty: 3 }] });
-
-      expect((await storedAt('seats'))[0]).toMatchObject({ num: 1, qty: 3 });
-      await expect(saveAsCustom({ seats: [{ num: null, qty: 1 }] })).rejects.toThrow('hold data you cannot see');
-    });
-
-    it('reads the key of a record sent in place of it', async () => {
-      expect.assertions(1);
-      await setAlice({ steps: [{ owner: BOB, label: 'a' }] });
-
-      await saveAsCustom({ steps: [{ owner: { _id: BOB, name: 'Bob' }, label: 'x' }] });
-
-      expect(await storedAt('steps')).toStrictEqual([{ owner: BOB, label: 'x' }]);
-    });
-
-    it('names the value refused beside a list sent as documents', async () => {
-      expect.assertions(2);
-      await setAlice({ lines: [{ _id: BOB, owner: BOB, quantity: 1 }] });
-      const { lines } = await Client.findById(ALICE);
-
-      const error = await saveAsCustom({ age: 5, lines }).catch((cause) => cause);
-
-      expect(error.name).toBe('ValidationError');
-      expect(error.message).toContain('age');
-    });
-
-    it('puts no key of one row in the list of another moved in its place', async () => {
-      expect.assertions(1);
-      await setAlice({ groups: [{ pals: [BOB] }, { pals: [CAROL] }] });
-
-      await saveAsCustom({ groups: [{ pals: [CAROL, DAVE] }, { pals: [BOB, DAVE] }] });
-
-      expect(await storedAt('groups')).toStrictEqual([{ pals: [CAROL, DAVE] }, { pals: [BOB, DAVE] }]);
-    });
-
-    it('saves the elements whose ids are hidden keys when each came back', async () => {
-      expect.assertions(1);
-      await setAlice({ members: [{ _id: BOB, role: 'a' }, { _id: EVE, role: 'b' }, { _id: CAROL, role: 'c' }] });
-      const sent = [{ _id: EVE, role: 'x' }, { _id: BOB, role: 'a' }, { role: 'new' }];
-
-      await saveAsCustom({ members: sent });
-
-      expect((await storedAt('members')).map(({ role }) => role)).toStrictEqual(['x', 'a', 'new']);
-    });
-
-    it.each([
-      ['an object', 'sub.extra', { extra: { owner: BOB, code: 'a' } }, { owner: null, code: 'b' }, { extra: { owner: BOB, code: 'b' } }],
-      ['a key', 'sub.extra.owner', { extra: { owner: BOB, code: 'a' } }, null, { extra: { owner: BOB, code: 'a' } }],
-    ])('keeps the hidden key of %s named by its path', async (_name, name, sub, sent, expected) => {
-      expect.assertions(2);
-      await setAlice({ sub });
-      await save({ [name]: sent });
-
-      expect(await storedAt('sub')).toStrictEqual(expected);
-
-      await setAlice({ sub });
-      await saveAsCustom({ [name]: sent });
-
-      expect(await storedAt('sub')).toStrictEqual(expected);
-    });
-
-    it('keeps the hidden keys of a list named by its path', async () => {
-      expect.assertions(1);
-      await setAlice({ groups: [{ pals: [BOB, CAROL] }] });
-
-      await saveAsCustom({ 'groups.0.pals': [BOB, DAVE] });
-      await save({ 'groups.0.pals': [CAROL] });
-
-      expect(await storedAt('groups')).toStrictEqual([{ pals: [BOB, CAROL] }]);
-    });
-
-    it('saves a list of lists unchanged', async () => {
-      expect.assertions(1);
-      const grid = [[BOB, CAROL], [EVE], [CAROL]];
-      await setAlice({ grid });
-
-      await saveAsCustom({ grid });
-
-      expect(await storedAt('grid')).toStrictEqual(grid);
-    });
-
-    it.each([
-      ['a key left empty', steps, [{ ...a, owner: null }, b, c, d]],
-      ['a key left empty where another row holds it', [a, { ...a, label: 'x' }], [{ ...a, owner: null }, { ...a, label: 'x' }]],
-      ['a hidden key removed', steps, [b, c, d]],
-      ['every row removed', steps, []],
-    ])('refuses a list with %s', async (_name, stored, sent) => {
-      expect.assertions(2);
-      await setAlice({ steps: stored });
-
-      await expect(saveAsCustom({ steps: sent })).rejects.toMatchObject({ status: 400 });
-      expect(await storedAt('steps')).toStrictEqual(stored);
-    });
-
-    it('drops the visible key it leaves out of an object', async () => {
-      expect.assertions(1);
-      await setAlice({ sub: { extra: { owner: CAROL }, qty: 1 } });
-
-      await saveAsCustom({ sub: { qty: 2 } });
-
-      expect(await storedAt('sub')).toStrictEqual({ qty: 2 });
-    });
-
-    it('saves one place of a list of keys', async () => {
-      expect.assertions(1);
-      await setAlice({ friends: [BOB, CAROL] });
-
-      await saveAsCustom({ 'friends.1': DAVE });
-
-      expect(await storedAt('friends')).toStrictEqual([BOB, DAVE]);
-    });
-
-    it('refuses to empty a hidden key in one of two edited lists', async () => {
-      expect.assertions(2);
-      const groups = [{ pals: [BOB, CAROL] }, { pals: [EVE] }];
-      await setAlice({ groups });
-
-      await expect(saveAsCustom({ groups: [{ pals: [CAROL] }, { pals: [EVE, DAVE] }] }))
+      await setAlice(hiding);
+      const names = ['friends', 'lines', 'sub'];
+      const before = await Promise.all(names.map(storedAt));
+
+      await saveAsCustom({ ..._.pick(await Client.findById(ALICE).lean(), names), age: 40 });
+      await saveAsCustom({ friends: [CAROL], age: 41 });
+
+      expect(await Promise.all(names.map(storedAt))).toStrictEqual(before);
+      expect(await storedAt('age')).toBe(41);
+      await expect(saveAsCustom({ friends: [BOB, CAROL, DAVE] }))
         .rejects.toMatchObject({ status: 400 });
-      expect(await storedAt('groups')).toStrictEqual(groups);
     });
-  });
-
-  it('answers without its values an error of the database', async () => {
-    expect.assertions(4);
-    const logger = jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
-    await setAlice({ lines: [{ owner: BOB }] });
-
-    expect(await refusal({ 'lines.quantity': 5 })).toBe('MongoServerError: The changes could not be saved.');
-    expect(logger.mock.calls).toStrictEqual([[expect.stringContaining('Cannot create field')]]);
-
-    await setAlice({ lines: [{ owner: CAROL }] });
-
-    expect(await refusal({ 'lines.quantity': 5 })).toContain('Cannot create field');
-
-    hookError = Object.assign(new Error('down'), { name: 'MongoNetworkError' });
-
-    expect(await refusal({ 'lines.quantity': 5 })).toBe('MongoNetworkError: down');
-  });
-
-  it('names no field when a duplicate key error names none', async () => {
-    expect.assertions(1);
-    await setAlice({ 'meta.owner': BOB });
-    hookError = Object.assign(new Error('dup key: { x }'), { name: 'MongoServerError', code: 11000 });
-
-    expect(await refusal({ name: 'Bob' })).toBe('MongoServerError: A value is not valid.');
-  });
-
-  it('saves an element as sent, and throws the error as it is, without a user', async () => {
-    expect.assertions(2);
-    await setAlice({ lines: [{ owner: BOB, quantity: 1 }] });
-    const update = (line) => new EmbeddedDocumentUpdater(
-      Client, { recordId: ALICE, recordIndex: '0' }, 'lines', line,
-    ).perform();
-
-    await update({ owner: null, quantity: 2 });
-
-    expect(await storedAt('lines')).toMatchObject([{ owner: null, quantity: 2 }]);
-    await expect(update({ quantity: 'many' })).rejects.toThrow('Cast to Number failed for value "many"');
   });
 
   describe('when a kind of the records declares references of its own', () => {
@@ -1247,12 +541,20 @@ describe('service > scope of the references held by nested objects and several k
       _id: LINE, word: 'abc', tag: BOB, meta: { owner: BOB, note: 'n' },
     }));
 
-    it('keeps the keys of an object saved from the base collection', async () => {
-      expect.assertions(1);
+    it('refuses to edit an object holding a hidden key from the base collection', async () => {
+      expect.assertions(2);
+      const saveCar = (values) => new ResourceUpdater(
+        Base, { timezone, recordId: LINE }, values, user,
+      ).perform();
 
-      await new ResourceUpdater(Base, { timezone, recordId: LINE }, { word: null, tag: null, meta: { owner: null, note: 'z' } }, user).perform();
+      await expect(saveCar({ meta: { owner: null, note: 'z' } })).rejects.toMatchObject({ status: 400 });
+      await saveCar({
+        word: null, tag: null, meta: { note: 'n' }, any: 'x',
+      });
 
-      expect(json(await Base.findById(LINE).lean())).toMatchObject({ word: 'abc', tag: BOB, meta: { owner: BOB, note: 'z' } });
+      expect(json(await Base.findById(LINE).lean())).toMatchObject({
+        word: 'abc', tag: BOB, meta: { owner: BOB, note: 'n' }, any: 'x',
+      });
     });
 
     it('filters on the keys the user may see and on plain values', async () => {
@@ -1750,79 +1052,6 @@ describe('service > scope of the references held by nested objects and several k
 
       expect(await slices('buyer:friends', { aggregator: 'Sum', aggregateFieldName: 'amount' }))
         .toStrictEqual([{ key: [DAVE], value: 4 }]);
-    });
-  });
-
-  describe('when a hidden record is shown between the reading and the save', () => {
-    const show = () => Client.updateOne({ _id: BOB }, { country: 'FR' });
-
-    it.each([
-      ['an object', 'sub', { extra: { owner: BOB }, qty: 1 }, { extra: {}, qty: 2 }, { extra: { owner: BOB }, qty: 2 }],
-      ['a map', 'spots', { desk: { kind: 'Owned', target: BOB } }, { desk: { kind: 'Owned', label: 'b' } }, { desk: { kind: 'Owned', target: BOB, label: 'b' } }],
-      ['a list with ids', 'parts', [{ _id: 'p', owner: BOB }, { _id: 'q', owner: CAROL }], [{ _id: 'q', owner: DAVE }, { _id: 'p' }], [{ _id: 'q', owner: DAVE }, { _id: 'p', owner: BOB }]],
-    ])('keeps the key left out of %s and empties one sent empty', async (_name, field, stored, sent, expected) => {
-      expect.assertions(2);
-      await setAlice({ [field]: stored });
-      await show();
-
-      await save({ [field]: sent });
-
-      expect(await storedAt(field)).toStrictEqual(expected);
-
-      await save({ [field]: JSON.parse(JSON.stringify(expected).replaceAll(JSON.stringify(BOB), 'null')) });
-
-      expect(JSON.stringify(await storedAt(field))).not.toContain(BOB);
-    });
-
-    it('keeps the key left out of an element saved by itself', async () => {
-      expect.assertions(1);
-      await setAlice({ lines: [{ _id: LINE, extra: { owner: BOB }, quantity: 1 }] });
-      await show();
-
-      await new EmbeddedDocumentUpdater(
-        Client, { timezone, recordId: ALICE, recordIndex: '0' }, 'lines', { extra: {}, quantity: 2 }, user,
-      ).perform();
-
-      expect((await storedAt('lines'))[0]).toMatchObject({ extra: { owner: BOB }, quantity: 2 });
-    });
-
-    it('keeps the key of an object left out whole', async () => {
-      expect.assertions(1);
-      await setAlice({ sub: { extra: { owner: BOB }, qty: 1 } });
-      await show();
-
-      await save({ sub: { qty: 2 } });
-
-      expect(await storedAt('sub')).toStrictEqual({ extra: { owner: BOB }, qty: 2 });
-    });
-
-    it.each([
-      ['a key replaced beside a row that has none', 'groups', [{ pals: [], rows: [{ owner: CAROL, label: 'a' }, { label: 'b' }] }], [{ pals: [], rows: [{ owner: DAVE, label: 'a' }, { label: 'b' }] }]],
-      ['a row removed beside one that has none', 'groups', [{ pals: [], rows: [{ owner: CAROL, label: 'a' }, { label: 'b' }] }], [{ pals: [], rows: [{ label: 'b' }] }]],
-      ['a whole row removed', 'groups', [{ pals: [], rows: [{ owner: CAROL }] }, { pals: [], rows: [{ label: 'b' }] }], [{ pals: [], rows: [{ label: 'b' }] }]],
-      ['another kind given', 'events', [{ kind: 'Owned', label: 'x', target: CAROL }], [{ kind: 'Noted', label: 'x' }]],
-      ['a row edited beside a key replaced', 'steps', [{ label: 'a', owner: CAROL }, { label: 'b' }], [{ label: 'a', owner: DAVE }, { label: 'z' }]],
-      ['a row removed and another edited', 'steps', [{ label: 'a', owner: CAROL }, { label: 'b' }], [{ label: 'z' }]],
-    ])('saves %s for a user who was served each key', async (_name, field, stored, sent) => {
-      expect.assertions(1);
-      await setAlice({ [field]: stored });
-
-      await save({ [field]: sent });
-
-      expect(await storedAt(field)).toStrictEqual(sent);
-    });
-
-    it('saves the rows without ids of a user who was served each key', async () => {
-      expect.assertions(2);
-      await setAlice({ steps: [{ label: 'a', owner: CAROL }, { label: 'b' }] });
-
-      await save({ steps: [{ label: 'z', owner: CAROL }, { label: 'b' }, { label: 'n' }] });
-
-      expect((await storedAt('steps')).map(({ owner }) => owner)).toStrictEqual([CAROL, undefined, undefined]);
-
-      await save({ steps: [{ label: 'b' }, { label: 'n' }] });
-
-      expect((await storedAt('steps')).map(({ label }) => label)).toStrictEqual(['b', 'n']);
     });
   });
 

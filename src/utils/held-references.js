@@ -97,14 +97,6 @@ function typesHeldBy(type, names) {
     typesHeldBy(schema.paths[names.slice(0, index + 1).join('.')], names.slice(index + 1)))));
 }
 
-/** Whether what a place of a record holds is, or may hold, a reference. */
-export function isHoldingReferences(model, place) {
-  const types = typesHeldBy(model, place.split('.'));
-  // An object that is no path of its own is read as what holds it.
-  return types.length ? types.some((type) => referencesBeneath(type).length > 0)
-    : place.includes('.') && isHoldingReferences(model, place.replace(/\.[^.]*$/, ''));
-}
-
 /** The fields that tell the kind of the object embedded at a place of a record. */
 export const kindFieldsAt = (model, path) => _.uniq(typesHeldBy(model, path.split('.'))
   .filter(({ instance }) => !['Array', 'Map'].includes(instance))

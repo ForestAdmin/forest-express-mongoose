@@ -387,15 +387,6 @@ export async function refuseHiddenKeys(model, paths, user, timezone) {
   }
 }
 
-/** The paths of a record holding one key each, of collections that have a scope for the user. */
-export async function scopedKeyPaths(model, record, user, timezone) {
-  const places = heldReferences(model, schemaOfModel(model), record)
-    .filter(({ isList }) => !isList);
-  const references = _.uniq(_.map(places, 'reference'));
-  const scoped = await referencesUnderScope(model, references, user, timezone);
-  return _.uniq(_.map(places.filter(({ reference }) => scoped.includes(reference)), 'path'));
-}
-
 /** Where a record holds related records loaded, less those hidden. */
 function relatedRecordsOf(model, record, hidden) {
   const opts = { Mongoose: model.base, connections: model.base.connections };
