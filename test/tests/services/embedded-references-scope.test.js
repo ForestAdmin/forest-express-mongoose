@@ -181,6 +181,10 @@ describe('service > scope of the references held by nested objects and several k
       made: Date,
       maker: 'ObjectId',
     }), 'er_flats');
+    mongoose.model('ErUnselected', new Schema({
+      name: String,
+      crews: [{ type: Map, of: new Schema({ owner: { ...ref, select: false } }, withoutId) }],
+    }), 'er_unselecteds');
     Flat.schema.path('info').discriminator('Linked', new Schema({ on: ref }, withoutId));
     Flat.schema.path('info').discriminator('Bare', new Schema({}, withoutId));
     Base = mongoose.model('ErBase', new Schema({
@@ -290,6 +294,27 @@ describe('service > scope of the references held by nested objects and several k
     // eslint-disable-next-line jest/no-hooks
     beforeEach(async () => {
       recordId = String((await Crew.create({ name: 'one', ...stored }))._id);
+    });
+
+    it.each([
+      ['a scope', true, { a: { owner: BOB }, b: { owner: CAROL } }, { a: {}, b: { owner: CAROL } }],
+      ['no scope', false, { a: { owner: BOB } }, { a: { owner: BOB } }],
+    ])('reads and saves a list of maps holding an unselected field, with %s', async (_scope, isScoped, crew, readable) => {
+      expect.assertions(3);
+      if (!isScoped) scopes = {};
+      const model = mongoose.model('ErUnselected');
+      const { _id } = await model.create({ name: 'one' });
+      await model.collection.updateOne({ _id }, { $set: { crews: asIds(json([crew])) } });
+
+      const record = await new ResourceGetter(model, { timezone, recordId: String(_id) }, user)
+        .perform();
+      await new ResourceUpdater(model, { timezone, recordId: String(_id) }, { name: 'two' }, user)
+        .perform();
+
+      expect(json(record).crews).toStrictEqual(json([readable]));
+      const kept = await model.collection.findOne({ _id });
+      expect(kept.name).toBe('two');
+      expect(json(kept.crews)).toStrictEqual(json([crew]));
     });
 
     // Mongoose does not cast what these maps hold.

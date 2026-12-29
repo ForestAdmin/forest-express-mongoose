@@ -36,11 +36,13 @@ const elementTypeOf = (type) => (type.instance === 'Map'
   ? type.$__schemaType ?? mapValueTypes.get(type) : type.caster);
 
 // A type of a schema, once the maps it holds have the types a map outside a list would have.
-function typeOf({ constructor: Schema }, type) {
+function typeOf({ constructor: Schema, options: { typeKey } }, type) {
   for (let held = type; held; held = elementTypeOf(held)) {
     if (held.instance === 'Map' && held.options?.of && !elementTypeOf(held)) {
       const { of } = held.options;
-      mapValueTypes.set(held, new Schema({ map: { type: Map, of } }).path('map').$__schemaType);
+      // Declared as a field of its own: a map refuses some options a list of maps lets through.
+      const value = _.isPlainObject(of) && !of[typeKey] ? new Schema(of, { typeKey }) : of;
+      mapValueTypes.set(held, new Schema({ value }, { typeKey }).path('value'));
     }
   }
   return type;
