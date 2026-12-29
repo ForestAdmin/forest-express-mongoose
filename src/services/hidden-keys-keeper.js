@@ -174,7 +174,9 @@ function withHiddenKeys(stored, served, given, path, context) {
     || holdsKeysAlone(stored, keysBeneath(context, path)))) return stored;
   if (isShown && (_.isNil(given) || !keysBeneath(context, path).length)) return given;
   // Mongoose saves a single value as a list of it.
-  const sent = Array.isArray(stored) && !_.isNil(given) ? _.castArray(given) : given;
+  let sent = Array.isArray(stored) && !_.isNil(given) ? _.castArray(given) : given;
+  // And the entries of a map as that map.
+  if (_.isPlainObject(stored) && Array.isArray(given)) sent = _.fromPairs(given);
   if (sent === undefined && context.isSavedAlone(path)) return undefined;
   if (_.isNil(served)) return _.isNil(sent) ? stored : sent;
   if (Array.isArray(stored)) {

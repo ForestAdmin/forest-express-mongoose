@@ -587,6 +587,18 @@ describe('service > scope of the references held by nested objects and several k
       expect((await storedAt('parts')).map(({ owner }) => owner)).toStrictEqual([EVE, BOB]);
     });
 
+    it.each([
+      ['an empty list', [], { boss: BOB, peer: CAROL }],
+      ['a list of its entries', [['peer', DAVE]], { boss: BOB, peer: DAVE }],
+    ])('keeps the hidden key of a map sent as %s', async (_name, roles, expected) => {
+      expect.assertions(1);
+      await setAlice({ roles: { boss: BOB, peer: CAROL } });
+
+      await save({ roles });
+
+      expect(await storedAt('roles')).toStrictEqual(expected);
+    });
+
     it('follows an element whose id, a number, is sent back as a text', async () => {
       expect.assertions(1);
       await setAlice({ parts: [{ _id: 7, owner: BOB }, { _id: 8, owner: EVE }] });
