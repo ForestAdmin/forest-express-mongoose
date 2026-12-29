@@ -345,7 +345,7 @@ describe('service > scope of the references held by nested objects and several k
     });
 
     it.each([
-      ['without the ids of its rows', { lines: [{ quantity: 1 }, { owner: CAROL, quantity: 2 }] }],
+      ['without the ids of its rows', { lines: [{ quantity: 1 }, { _id: null, owner: CAROL, quantity: 2 }] }],
       ['with its empty fields', { steps: [{ label: 'a', owner: null, group: null }, { label: 'b', rank: null }] }],
       ['with an empty list or object for a missing one', {
         sub: {
@@ -364,15 +364,36 @@ describe('service > scope of the references held by nested objects and several k
       expect(await Promise.all(names.map(storedAt))).toStrictEqual(before);
     });
 
-    it('leaves as stored a field whose undeclared fields are not sent back', async () => {
-      expect.assertions(2);
-      await setAlice({ steps: hiding.steps });
-      await Client.collection.updateOne({ name: 'Alice' }, { $set: { 'steps.0.old': 'x' } });
+    it.each([
+      ['a field no schema declares', 'steps', { label: 'a', owner: BOB, old: 'x' }, { label: 'a' }],
+      ['a nested object', 'lines', { _id: LINE, extra: { code: 'xyz' }, owner: BOB }, {}],
+    ])('refuses a row sent without %s it was served with', async (_name, field, stored, sent) => {
+      expect.assertions(1);
+      await Client.collection.updateOne({ name: 'Alice' }, { $set: { [field]: [stored] } });
+      await setAlice({ [`${field}.0.owner`]: BOB });
 
-      await save({ steps: [{ label: 'a' }, { label: 'b' }] });
+      expect(await refusal({ [field]: [sent] })).toContain(`"${field}"`);
+    });
 
-      expect((await storedAt('steps'))[0]).toStrictEqual({ label: 'a', owner: BOB, old: 'x' });
-      expect(await refusal({ steps: [{ label: 'a', old: 'y' }, { label: 'b' }] })).toContain('"steps"');
+    it('saves a plain field also declared as a smart field beside a hidden key', async () => {
+      expect.assertions(1);
+      await setAlice({ ...hiding, name: 'Alice' });
+      const { fields } = Interface.Schemas.schemas.ErClient;
+      const smart = { field: 'name', isVirtual: true, get: () => 'smart' };
+      fields.push(smart);
+
+      await save({ friends: [CAROL], name: null });
+      fields.splice(fields.indexOf(smart), 1);
+
+      expect(await storedAt('name')).toBeNull();
+    });
+
+    it('answers a 404 to the edit of an element of a record that is not found', async () => {
+      expect.assertions(1);
+
+      await expect(new EmbeddedDocumentUpdater(
+        Client, { timezone, recordId: LINE, recordIndex: '0' }, 'lines', { quantity: 1 }, user,
+      ).perform()).rejects.toMatchObject({ status: 404 });
     });
 
     it.each([
@@ -512,7 +533,7 @@ describe('service > scope of the references held by nested objects and several k
     });
 
     it('holds custom code to the same rule, whether it sends what is stored or served', async () => {
-      expect.assertions(3);
+      expect.assertions(4);
       const saveAsCustom = (values) => new ResourceUpdater(
         Client, { timezone, recordId: ALICE }, values, user, { redactRelatedRecords: false },
       ).perform();
@@ -522,9 +543,12 @@ describe('service > scope of the references held by nested objects and several k
 
       await saveAsCustom({ ..._.pick(await Client.findById(ALICE).lean(), names), age: 40 });
       await saveAsCustom({ friends: [CAROL], age: 41 });
+      await saveAsCustom({ roles: new Map([['boss', BOB], ['peer', CAROL]]) });
 
       expect(await Promise.all(names.map(storedAt))).toStrictEqual(before);
       expect(await storedAt('age')).toBe(41);
+      await expect(saveAsCustom({ roles: new Map([['peer', DAVE]]) }))
+        .rejects.toMatchObject({ status: 400 });
       await expect(saveAsCustom({ friends: [BOB, CAROL, DAVE] }))
         .rejects.toMatchObject({ status: 400 });
     });

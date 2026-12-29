@@ -13,28 +13,29 @@ import { isDatabaseError } from './errors';
  * edited: sent back as it was served, it is left as stored, and refused otherwise.
  */
 
-const asJson = (value) => (value === undefined ? null : JSON.parse(JSON.stringify(value)));
+const mapsAsObjects = (_name, value) => (value instanceof Map ? Object.fromEntries(value) : value);
+const asJson = (value) => (
+  value === undefined ? null : JSON.parse(JSON.stringify(value, mapsAsObjects)));
+
+// Not `omitBy`, which leaves out a field named `constructor` too.
+const withoutUndefined = (values) => Object.fromEntries(Object.entries(values)
+  .filter(([, value]) => value !== undefined));
 
 const refused = (path) => createError(400, `Your changes were not saved, because "${path}" holds data you cannot see, `
   + 'so you cannot edit it. Ask someone with more access.');
 
-const fieldsOf = (type) => (Array.isArray(type) ? type[0] : type)?.fields;
-
 // Whether a value is sent back as it was served. Not every sender gives the ids back, nor tells an
-// empty field, list or object from a missing one. The interface sends the `fields` of the Forest
-// schema alone.
-function isAsServed(served, sent, fields) {
+// empty field, list or object from a missing one.
+function isAsServed(served, sent) {
   if (Array.isArray(served ?? sent)) {
     const [one, other] = [served ?? [], sent ?? []];
     return Array.isArray(other) && one.length === other.length
-      && one.every((held, index) => isAsServed(held, other[index], fields));
+      && one.every((held, index) => isAsServed(held, other[index]));
   }
   if (_.isPlainObject(served ?? sent)) {
     const [one, other] = [served ?? {}, sent ?? {}];
-    const typeOf = (name) => fields?.find(({ field }) => field === name)?.type;
     return _.isPlainObject(other) && _.union(Object.keys(one), Object.keys(other)).every((name) => (
-      (!(name in other) && (name === '_id' || (fields && !typeOf(name))))
-        || isAsServed(one[name], other[name], fieldsOf(typeOf(name)))));
+      (name === '_id' && _.isNil(other._id)) || isAsServed(one[name], other[name])));
   }
   // A key may come back as the record it names, loaded.
   return _.isEqual(served ?? null, (_.isPlainObject(sent) ? sent._id : sent) ?? null);
@@ -48,16 +49,6 @@ async function readRecord(model, recordId, user, timezone) {
   const [stored] = await model.aggregate([{ $match: { _id } }]);
   const [served] = stored ? await redactCopies(model, [stored], user, { timezone }) : [];
   return { stored, served };
-}
-
-// The fields that the Forest schema declares for the objects at a path.
-function declaredFieldsAt(schemaFields, path) {
-  const read = (fields, rest) => fields?.map(({ field, type }) => {
-    const name = Flattener.unflattenFieldName(field);
-    if (name === rest) return fieldsOf(type);
-    return rest.startsWith(`${name}.`) ? read(fieldsOf(type), rest.slice(name.length + 1)) : null;
-  }).find(Boolean);
-  return read(schemaFields, path);
 }
 
 /**
@@ -79,7 +70,8 @@ export async function withoutHiddenFields(
   if (!Object.keys(changes).some(mayHide)) return changes;
 
   const { stored, served } = await readRecord(model, recordId, user, timezone);
-  if (!stored) return changes;
+  // The update may find a record that a hook of the project leaves out here.
+  if (!stored) throw createError(404, `The ${model.name} #${recordId} does not exist.`);
 
   const flattened = Flattener.getFlattenedFieldsName(fields).map(Flattener.unflattenFieldName);
   // Each field of a flattened object is one of the record, saved alone.
@@ -92,12 +84,12 @@ export async function withoutHiddenFields(
   const read = isReadAsStored ? [served, stored] : [served];
   // A name such as `$[]` is that of no value of the record.
   const isUnchanged = (path, sent) => !path.includes('$') && read.some((record) => (
-    isAsServed(asJson(valueAt(record, path)), asJson(sent), declaredFieldsAt(fields, path))));
+    isAsServed(asJson(valueAt(record, path)), asJson(sent))));
 
   const keptOf = (path, sent) => {
-    if (sent === undefined || relations.has(path)) return sent;
+    if (sent === undefined || !mayHide(path)) return sent;
     if (isFlattened(path) && _.isPlainObject(sent)) {
-      return _.omitBy(_.mapValues(sent, (value, name) => keptOf(`${path}.${name}`, value)), _.isUndefined);
+      return withoutUndefined(_.mapValues(sent, (value, name) => keptOf(`${path}.${name}`, value)));
     }
     const field = fieldOf(path);
     const holder = path.split('.').slice(0, -1).join('.');
@@ -108,7 +100,7 @@ export async function withoutHiddenFields(
     if (isUnchanged(path, sent)) return undefined;
     throw refused(isHiding(field) ? field : holder);
   };
-  return _.omitBy(_.mapValues(changes, (sent, path) => keptOf(path, sent)), _.isUndefined);
+  return withoutUndefined(_.mapValues(changes, (sent, path) => keptOf(path, sent)));
 }
 
 /**
@@ -121,7 +113,7 @@ export async function withoutHiddenKeys(error, {
   if (!isDatabaseError(error)) return error;
   // What cannot be read may be hidden.
   const record = await readRecord(model, recordId, user, timezone).catch(() => null);
-  if (record && _.isEqual(record.stored, record.served)) return error;
+  if (record?.stored && _.isEqual(record.stored, record.served)) return error;
 
   Interface.logger.error(`Cannot update the ${utils.getModelName(model)} #${recordId}: ${error}`);
   return Object.assign(new Error('The changes could not be saved.'), { name: error.name, ..._.pick(error, ['code']) });
