@@ -140,6 +140,8 @@ function findAt(type, path, record, add) {
     if (references.length) addAll(path); else add(path, null);
     return;
   }
+  // Likewise for a list or an object holding none itself.
+  if (!references.length) add(path, null);
 
   if (references.length && type.instance === 'Map') {
     // Declared on the map itself, it is that of each of its values.

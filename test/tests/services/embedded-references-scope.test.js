@@ -175,9 +175,10 @@ describe('service > scope of the references held by nested objects and several k
     Flat.schema.path('info').discriminator('Linked', new Schema({ on: ref }, withoutId));
     Flat.schema.path('info').discriminator('Bare', new Schema({}, withoutId));
     Base = mongoose.model('ErBase', new Schema({
-      word: String, words: String, any: String, tag: 'ObjectId', title: String, meta: { owner: 'ObjectId', note: String }, made: ref,
+      labels: [String], word: String, words: String, any: String, tag: 'ObjectId', title: String, meta: { owner: 'ObjectId', note: String }, made: ref,
     }), 'er_bases');
     Base.discriminator('ErCar', new Schema({
+      labels: [code],
       word: code,
       words: [code],
       any: { type: Schema.Types.Mixed, ref: 'ErCode' },
@@ -1981,6 +1982,24 @@ describe('service > scope of the references held by nested objects and several k
     ).perform();
 
     expect(json(alice.roles)).toStrictEqual({ peer: expect.objectContaining({ name: 'Carol' }) });
+  });
+
+  describe('when a kind declares as keys the list others hold as texts', () => {
+    it.each([
+      ['texts', { labels: ['plain', 'text'] }, ['plain', 'text']],
+      ['keys', { __t: 'ErCar', labels: ['abc', 'xyz'] }, ['xyz']],
+    ])('serves %s', async (_name, record, expected) => {
+      expect.assertions(1);
+      const { insertedId } = await Base.collection.insertOne(record);
+
+      const [rows] = await new ResourcesGetter(
+        Base, null, { timezone, page: { number: 1, size: 15 } }, user,
+      ).perform();
+
+      const served = json(rows).find(({ _id }) => _id === String(insertedId));
+
+      expect(served.labels).toStrictEqual(expected);
+    });
   });
 
   describe('when a kind declares as a key what others hold as a text', () => {
