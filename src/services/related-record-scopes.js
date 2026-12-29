@@ -299,6 +299,7 @@ export async function redactSlices(model, path, lists, slices, user, timezone) {
   });
   if (!redacted.size) return slices;
 
+  // Read back in turn: this pass visits the same values as the one filling `holders`, in order.
   const next = holders.values();
   const labelled = slices.map(({ key, value }) => ({
     // A hidden key leaves a list, and is empty on its own.

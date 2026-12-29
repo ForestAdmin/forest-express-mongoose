@@ -591,6 +591,50 @@ describe('service > scope of the references a record holds in lists and embedded
     });
   });
 
+  describe('when the scope of the referenced collection cannot be checked', () => {
+    const names = async (params) => (await list(Client, { sort: 'name', ...params }))
+      .map(({ name }) => name);
+    const filtered = (field, value) => names({ filters: JSON.stringify({ field, operator: 'equal', value }) });
+    const labels = async (model, groupByFieldName) => JSON.stringify((await new PieStatGetter(
+      model, { timezone, groupByFieldName, aggregator: 'Count' }, null, user,
+    ).perform()).value);
+    const failFor = (collection) => {
+      const scoped = Interface.scopeManager.getScopeForUser.getMockImplementation();
+      Interface.scopeManager.getScopeForUser.mockImplementation(async (_user, name) => {
+        if (name === collection) throw new Error('no rendering');
+        return scoped(_user, name);
+      });
+      Interface.scopeManager.scopeAppliesToRelatedRecords.mockResolvedValue(true);
+    };
+
+    it.each([
+      ['a filter on a key of an embedded object', 'HrCode', () => filtered('codes:best', 'xyz'), ['Carol']],
+      ['a filter on a list of keys', 'HrCode', () => filtered('codes:all', 'xyz'), ['Alice', 'Carol']],
+      ['a search', 'HrRank', () => names({ search: '41', searchExtended: '1' }), ['Alice']],
+    ])('matches no row by %s', async (_name, collection, read, matched) => {
+      expect.assertions(2);
+
+      expect(await read()).toStrictEqual(matched);
+
+      failFor(collection);
+
+      expect(await read()).toStrictEqual([]);
+    });
+
+    it.each([
+      ['an embedded object', 'HrCode', () => labels(Client, 'codes'), 'xyz'],
+      ['a list of keys', 'HrClient', () => labels(Shop, 'clients'), CAROL],
+    ])('shows no key in a pie chart grouped by %s', async (_name, collection, read, key) => {
+      expect.assertions(2);
+
+      expect(await read()).toContain(key);
+
+      failFor(collection);
+
+      expect(await read()).not.toContain(key);
+    });
+  });
+
   it('reads a reference declared with a model as one declared with its name', async () => {
     expect.assertions(2);
     const byModel = { type: 'ObjectId', ref: Client };

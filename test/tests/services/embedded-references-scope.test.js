@@ -339,6 +339,27 @@ describe('service > scope of the references held by nested objects and several k
       expect(json(kept.crews)).toStrictEqual(json(crews));
     });
 
+    it('warns once, naming the field, when the values of its maps have no valid type', async () => {
+      expect.assertions(3);
+      const warn = jest.spyOn(Interface.logger, 'warn').mockImplementation(() => {});
+      // A schema of its own: a type is read, and warned about, once per process.
+      const model = mongoose.model('ErRefusedToo', new mongoose.Schema({
+        name: String,
+        crews: [{ type: Map, of: { owner: { type: 'ObjectId', ref: 'ErClient' }, label: undefined } }],
+      }), 'er_refused_toos');
+      Interface.Schemas.schemas.ErRefusedToo = Interface.Schemas.schemas.ErRefused;
+      const { _id } = await model.create({ name: 'one' });
+      const crews = [{ a: { owner: BOB } }];
+      await model.collection.updateOne({ _id }, { $set: { crews: asIds(crews) } });
+      const read = async () => json(await new ResourceGetter(
+        model, { timezone, recordId: String(_id) }, user,
+      ).perform()).crews;
+
+      expect([await read(), await read()]).toStrictEqual([crews, crews]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('"crews'));
+    });
+
     // Mongoose does not cast what these maps hold.
     it.each([['text', json], ['ObjectId', asIds]])('serves them without their hidden keys, stored as %s', async (_name, storedAs) => {
       expect.assertions(1);
@@ -616,9 +637,10 @@ describe('service > scope of the references held by nested objects and several k
     });
 
     it.each([
-      [EVE, 'The changes could not be saved.'],
-      [CAROL, expect.stringContaining('E11000 duplicate key error')],
-    ])('answers the refusal of a unique index without a hidden key: %s', async (owner, expected) => {
+      ['a hidden key', EVE, true, 'The changes could not be saved.'],
+      ['a visible key', CAROL, true, expect.stringContaining('E11000 duplicate key error')],
+      ['a record that cannot be read', CAROL, false, 'The changes could not be saved.'],
+    ])('answers the refusal of a unique index without a hidden key: %s', async (_name, owner, isReadable, expected) => {
       expect.assertions(1);
       jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
       await Client.updateMany({ name: { $in: ['Alice', 'Carol'] } }, { 'meta.owner': owner });
@@ -627,7 +649,15 @@ describe('service > scope of the references held by nested objects and several k
         { name: 'er_unique', unique: true, partialFilterExpression: { 'meta.owner': { $exists: true } } },
       );
 
+      const { aggregate } = Client;
+      const reads = jest.spyOn(Client, 'aggregate').mockImplementation((stages, ...others) => {
+        const isRecordRead = stages.length === 1 && '$match' in stages[0];
+        if (isRecordRead && !isReadable) return Promise.reject(new Error('no connection'));
+        return aggregate.call(Client, stages, ...others);
+      });
+
       const { code, message } = await save({ name: 'Carol' }).catch((error) => error);
+      reads.mockRestore();
       await Client.collection.dropIndex('er_unique');
 
       expect({ code, message }).toStrictEqual({ code: 11000, message: expected });
@@ -1241,11 +1271,13 @@ describe('service > scope of the references held by nested objects and several k
 
       const { options } = Client.schema.path('friends');
       options.ref = 'ErClient';
-      await Client.updateOne({ _id: CAROL }, { friends: [BOB] });
+      try {
+        await Client.updateOne({ _id: CAROL }, { friends: [BOB] });
 
-      expect(await namesSortedBy('-friends')).toStrictEqual(unsorted);
-
-      delete options.ref;
+        expect(await namesSortedBy('-friends')).toStrictEqual(unsorted);
+      } finally {
+        delete options.ref;
+      }
 
       scopes = { ErClient: null };
       jest.spyOn(Interface.scopeManager, 'scopeAppliesToRelatedRecords').mockResolvedValue(false);
