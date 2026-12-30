@@ -18,18 +18,9 @@ class FieldAnalyser {
   }
 
   _detectReference(fieldInfo) {
-    if (fieldInfo.options) {
-      if (fieldInfo.options.ref && fieldInfo.options.type) {
-        const ref = this._formatRef(fieldInfo.options.ref);
-        return ref ? `${ref}._id` : null;
-      }
-      if (_.isArray(fieldInfo.options.type) && fieldInfo.options.type.length
-        && fieldInfo.options.type[0].ref && fieldInfo.options.type[0].type) {
-        const ref = this._formatRef(fieldInfo.options.type[0].ref);
-        return ref ? `${ref}._id` : null;
-      }
-    }
-    return null;
+    const name = utils.getReferencedModelName(fieldInfo);
+    const ref = name && this._formatRef(name);
+    return ref ? `${ref}._id` : null;
   }
 
   _objectType(fieldsInfo, getType) {

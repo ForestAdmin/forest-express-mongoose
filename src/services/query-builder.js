@@ -6,6 +6,7 @@ import SearchBuilder from './search-builder';
 import FiltersParser from './filters-parser';
 import ProjectionBuilder from './projection-builder';
 import Flattener from './flattener';
+import { isScopedSort } from './related-record-scopes';
 
 class QueryBuilder {
   constructor(model, params, opts, user) {
@@ -116,10 +117,14 @@ class QueryBuilder {
     });
   }
 
-  addSortToQuery(jsonQuery) {
+  // The order of the rows would tell a key the user may not see: such a sort is left out.
+  async addSortToQuery(jsonQuery) {
+    const chunks = this._getSortChunks();
+    const isLeftOut = await Promise.all(chunks.map(({ field, association }) => (
+      isScopedSort(this._model, association ?? field, this._user, this._params.timezone))));
     const sort = {};
 
-    this._getSortChunks().forEach(({ field, order, association }) => {
+    chunks.filter((_chunk, index) => !isLeftOut[index]).forEach(({ field, order, association }) => {
       let sortParam = field;
       if (association) {
         sortParam = association;
@@ -131,7 +136,7 @@ class QueryBuilder {
       sort[sortParam] = order;
     });
 
-    jsonQuery.push({ $sort: sort });
+    if (!_.isEmpty(sort)) jsonQuery.push({ $sort: sort });
 
     return this;
   }

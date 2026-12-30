@@ -1,4 +1,5 @@
 import Flattener from './flattener';
+import { withoutKeys } from './hidden-fields';
 
 class HasManyAssociator {
   constructor(model, association, opts, params, data) {
@@ -7,20 +8,24 @@ class HasManyAssociator {
     this._data = data;
   }
 
-  perform() {
+  async perform() {
     const updateParams = {};
     updateParams[Flattener.unflattenFieldName(this._params.associationName)] = {
       $each: this._data.data.map((document) => document.id),
     };
 
-    return this._model
-      .findByIdAndUpdate(this._params.recordId, {
-        $push: updateParams,
-      }, {
-        new: true,
-      })
-      .lean()
-      .exec();
+    try {
+      return await this._model
+        .findByIdAndUpdate(this._params.recordId, {
+          $push: updateParams,
+        }, {
+          new: true,
+        })
+        .lean()
+        .exec();
+    } catch (error) {
+      throw withoutKeys(error, this._model, this._params.recordId);
+    }
   }
 }
 

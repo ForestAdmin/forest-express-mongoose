@@ -1,5 +1,6 @@
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
+import { refuseHiddenKeys } from './related-record-scopes';
 
 class ValueStatGetter {
   constructor(model, params, opts, user) {
@@ -11,6 +12,7 @@ class ValueStatGetter {
 
   async perform() {
     const params = await getScopedParams(this._params, this._model, this._user);
+    await refuseHiddenKeys(this._model, [params.aggregateFieldName], this._user, params.timezone);
     const queryBuilder = new QueryBuilder(this._model, params, this._opts, this._user);
 
     let sum = 1;

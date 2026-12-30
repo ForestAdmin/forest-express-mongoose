@@ -1,12 +1,12 @@
 import { Schemas } from 'forest-express';
 import _ from 'lodash';
 import moment from 'moment';
+import Flattener from './flattener';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
-import {
-  emptyHiddenHeldKeys, redactKeysHeldBy, visibleJoinedRowsStages,
-} from './related-record-scopes';
+import { referencesPastMaps } from '../utils/held-references';
+import { redactSlices, refuseHiddenKeys, visibleJoinedRowsStages } from './related-record-scopes';
 
 class PieStatGetter {
   constructor(model, params, opts, user) {
@@ -25,7 +25,9 @@ class PieStatGetter {
 
   // A row whose related record the scope hides is left out, rather than grouped by a hidden value.
   async _leaveOutHiddenRelatedRecords(field, timezone, jsonQuery) {
-    const stages = await visibleJoinedRowsStages(field, this._user, timezone, this._opts);
+    const stages = await visibleJoinedRowsStages(
+      field, this._user, timezone, this._opts, this._model, jsonQuery,
+    );
     if (stages) jsonQuery.push(...stages);
   }
 
@@ -36,6 +38,20 @@ class PieStatGetter {
     const populateGroupByField = this._getReference(params.groupByFieldName);
     const groupByFieldName = populateGroupByField
       ? params.groupByFieldName.replace(':', '.') : params.groupByFieldName;
+    const subFieldName = params.groupByFieldName.split(':')[1];
+    // A label is served as a list of the records it is read from serves it.
+    const isOnRelated = Boolean(populateGroupByField && subFieldName);
+    const labelModel = isOnRelated
+      ? utils.getReferenceModel(this._opts, populateGroupByField.reference) : this._model;
+    const labelPath = Flattener.unflattenFieldName(subFieldName ?? groupByFieldName);
+
+    await refuseHiddenKeys(this._model, [params.aggregateFieldName], this._user, params.timezone);
+    // A part of a key does not tell whose it is, nor does a label no type is found for.
+    const holderPath = labelPath.split('.').slice(0, -1).join('.');
+    const isPastMaps = referencesPastMaps(labelModel, labelPath).length > 0;
+    await refuseHiddenKeys(
+      labelModel, [isPastMaps ? labelPath : holderPath], this._user, params.timezone,
+    );
 
     const jsonQuery = await queryBuilder.getQueryWithFiltersAndJoins(null);
     if (populateGroupByField) {
@@ -65,20 +81,14 @@ class PieStatGetter {
         .exec(),
     };
 
-    const subFieldName = params.groupByFieldName.split(':')[1];
-    if (populateGroupByField && subFieldName) {
-      records.value = await emptyHiddenHeldKeys(
-        populateGroupByField, subFieldName, records.value, this._user, params.timezone, this._opts,
-      );
-    }
-    // Grouped by the reference itself, each slice is keyed by the related record served whole.
-    if (populateGroupByField && !subFieldName) {
-      const relatedRecords = records.value.map((slice) => slice.key).filter(_.isPlainObject);
-      await redactKeysHeldBy(
-        utils.getReferenceModel(this._opts, populateGroupByField.reference),
-        relatedRecords, this._user, params.timezone,
-      );
-    }
+    records.value = await redactSlices(
+      labelModel,
+      labelPath,
+      isOnRelated && Array.isArray(populateGroupByField.type) ? 1 : 0,
+      records.value,
+      this._user,
+      params.timezone,
+    );
 
     if (field && field.type === 'Date') {
       _.each(records.value, (record) => {

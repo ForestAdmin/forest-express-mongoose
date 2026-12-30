@@ -270,10 +270,11 @@ module.exports = class Flattener {
     const flattenedRecord = {};
 
     Object.keys(record).forEach((attribute) => {
-      if (record[attribute] !== null && typeof record[attribute] === 'object') {
+      // Lists and values such as ObjectIds are saved whole.
+      if (_.isPlainObject(record[attribute])) {
         const flattenedPath = (flattenComposedKey) ? `${flattenComposedKey}${FLATTEN_SEPARATOR}${attribute}` : attribute;
 
-        if (flattenedFields.find((flattenedField) => flattenedField === flattenedPath)) {
+        if (flattenedFields.includes(flattenedPath)) {
           flattenedRecord[attribute] = record[attribute];
         } else {
           const flattenedNested = Flattener
