@@ -86,9 +86,14 @@ export async function withoutHiddenFields(
     return prefixes.find((prefix) => !isFlattened(prefix)) ?? path;
   };
   const read = isReadAsStored ? [served, stored] : [served];
-  // A name such as `$[]` is that of no value of the record.
-  const isUnchanged = (path, sent) => !path.includes('$') && read.some((record) => (
+  // Loaded by mongoose, a record also has the defaults of the fields it does not store.
+  const loaded = _.once(() => read.map((record) => (
+    model.hydrate(_.cloneDeep(record)).toObject({ virtuals: false, getters: false }))));
+  const isReadIn = (records, path, sent) => records.some((record) => (
     isAsServed(asJson(valueAt(record, path)), asJson(sent))));
+  // A name such as `$[]` is that of no value of the record.
+  const isUnchanged = (path, sent) => !path.includes('$')
+    && (isReadIn(read, path, sent) || isReadIn(loaded(), path, sent));
 
   const keptOf = (path, sent) => {
     if (sent === undefined || !mayHide(path)) return sent;
@@ -109,6 +114,13 @@ export async function withoutHiddenFields(
   return withoutUndefined(_.mapValues(changes, (sent, path) => keptOf(path, sent)));
 }
 
+/** The error of a save, without its message, which is logged here. */
+function withoutMessage(error, name) {
+  // Not as the `cause` of the one thrown: a project could answer with it.
+  Interface.logger.error(`Cannot update the ${name}: ${error.stack}`);
+  return Object.assign(new Error('The changes could not be saved.'), { name: error.name, ..._.pick(error, ['code']) });
+}
+
 /**
  * The error of a refused save, without its message when MongoDB may write out a key the record
  * holds and the user may not see: another field of a unique index, or what a path goes through.
@@ -124,8 +136,9 @@ export async function withoutHiddenKeys(error, {
     return null;
   });
   if (record?.stored && _.isEqual(record.stored, record.served)) return error;
-
-  // Logged here only: as the `cause` of the one thrown, a project could answer with it.
-  Interface.logger.error(`Cannot update the ${name}: ${error.stack}`);
-  return Object.assign(new Error('The changes could not be saved.'), { name: error.name, ..._.pick(error, ['code']) });
+  return withoutMessage(error, name);
 }
+
+/** Likewise where nobody tells which user saves: MongoDB may write out any key of the record. */
+export const withoutKeys = (error, model, recordId) => (isDatabaseError(error)
+  ? withoutMessage(error, `${utils.getModelName(model)} #${recordId}`) : error);

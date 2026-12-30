@@ -13,7 +13,10 @@ import HasManyGetter from '../../../src/services/has-many-getter';
 import PieStatGetter from '../../../src/services/pie-stat-getter';
 import LineStatGetter from '../../../src/services/line-stat-getter';
 import ValueStatGetter from '../../../src/services/value-stat-getter';
+import BelongsToUpdater from '../../../src/services/belongs-to-updater';
+import HasManyAssociator from '../../../src/services/has-many-associator';
 import { redactCopies } from '../../../src/services/related-record-scopes';
+import FiltersParser from '../../../src/services/filters-parser';
 
 const user = { renderingId: 1, id: 7 };
 const timezone = 'Europe/Paris';
@@ -157,8 +160,19 @@ describe('service > scope of the references held by nested objects and several k
     mongoose.model('ErDay', new Schema({ _id: Date, open: Boolean }), 'er_days');
     mongoose.model('ErPair', new Schema({ _id: Schema.Types.Mixed, open: Boolean }), 'er_pairs');
     Order = mongoose.model('ErOrder', new Schema({
-      buyer: ref, amount: Schema.Types.Decimal128,
+      buyer: ref, crew: { type: 'ObjectId', ref: 'ErCrew' }, amount: Schema.Types.Decimal128,
     }), 'er_orders');
+    ['UUID', 'Buffer', 'Decimal128'].forEach((type) => {
+      mongoose.model(`ErToken${type}`, new Schema({ _id: Schema.Types[type], open: Boolean }), `er_tokens_${type}`);
+      const token = { type: Schema.Types[type], ref: `ErToken${type}` };
+      mongoose.model(`ErBox${type}`, new Schema({
+        box: { token }, rows: [new Schema({ token }, withoutId)],
+      }), `er_boxes_${type}`);
+    });
+    mongoose.model('ErStock', new Schema({
+      name: String,
+      lines: [new Schema({ owner: ref, qty: { type: Number, default: 1 } }, withoutId)],
+    }), 'er_stocks');
     mongoose.model('ErSeat', new Schema({ _id: { client: ref, rank: Number, code } }), 'er_seats');
     Crew = mongoose.model('ErCrew', new Schema({
       name: String,
@@ -252,6 +266,9 @@ describe('service > scope of the references held by nested objects and several k
       ErPair: open,
       ErDay: open,
       ErMaker: open,
+      ErTokenUUID: open,
+      ErTokenBuffer: open,
+      ErTokenDecimal128: open,
     };
     jest.spyOn(Interface.scopeManager, 'getScopeForUser')
       .mockImplementation(async (_user, name) => scopes[name] ?? null);
@@ -381,14 +398,38 @@ describe('service > scope of the references held by nested objects and several k
         .toMatchObject({ [field]: json(stored[field]), name: 'two' });
     });
 
-    it.each(['crews', 'crews:boss', 'squads', 'shifts', 'rotas'])('shows no hidden key in a chart by %s', async (field) => {
+    it.each([
+      ['crews', [{ boss: null, peer: CAROL }]],
+      ['crews:boss', null],
+      ['squads', [{ a: { label: 'l', lead: { owner: null } }, b: { lead: { owner: CAROL } } }]],
+      ['shifts', [[{ day: { am: [CAROL] } }]]],
+      ['rotas', { may: [{ boss: null, peer: CAROL }] }],
+    ])('shows no hidden key in a chart by %s', async (field, key) => {
       expect.assertions(1);
 
-      const chart = await new PieStatGetter(Crew, {
+      const { value } = await new PieStatGetter(Crew, {
         timezone, groupByFieldName: field, aggregator: 'Count',
-      }, null, user).perform().then(({ value }) => value, ({ message }) => message);
+      }, null, user).perform();
 
-      expect(JSON.stringify(chart)).not.toContain(String(BOB));
+      expect(json(value)).toStrictEqual([{ key, value: 1 }]);
+    });
+
+    it.each([
+      ['crew:crews.boss', [BOB]],
+      ['crew:squads.a.lead.owner', [BOB]],
+      ['crew:rotas.may.boss', [BOB]],
+      ['buyer:halls.a.b', BOB],
+      ['buyer:desks.a.b.owner', BOB],
+    ])('refuses a chart by %s, a place in maps no type is found for, but without a scope', async (field, key) => {
+      expect.assertions(2);
+      await Client.updateOne({ _id: ALICE }, { halls: { a: { b: BOB } }, desks: { a: { b: { owner: BOB, label: 'l' } } } });
+      await Order.create({ buyer: ALICE, crew: recordId });
+
+      await expect(slices(field)).rejects.toMatchObject({ status: 400 });
+
+      scopes = {};
+
+      expect(await slices(field)).toStrictEqual([{ key, value: 1 }]);
     });
   });
 
@@ -543,6 +584,45 @@ describe('service > scope of the references held by nested objects and several k
 
         expect(error).toMatchObject({ status: 400, message: messageFor('lines') });
       });
+    });
+
+    it('saves a record custom code read with the defaults of the fields it does not store', async () => {
+      expect.assertions(3);
+      const Stock = mongoose.model('ErStock');
+      const lines = [{ owner: BOB }, { owner: CAROL, qty: 2 }];
+      const { _id } = await Stock.create({ name: 'one' });
+      await Stock.collection.updateOne({ _id }, {
+        $set: {
+          lines: lines.map((line) => ({ ...line, owner: new mongoose.Types.ObjectId(line.owner) })),
+        },
+      });
+      const saveStock = (values) => new ResourceUpdater(
+        Stock, { timezone, recordId: String(_id) }, values, user, { redactRelatedRecords: false },
+      ).perform();
+      const read = (await Stock.findById(_id)).toObject();
+
+      await saveStock({ name: 'two', lines: read.lines });
+
+      const kept = await Stock.collection.findOne({ _id });
+      expect(kept.name).toBe('two');
+      expect(json(kept.lines)).toStrictEqual(lines);
+
+      read.lines[0].qty = 5;
+
+      await expect(saveStock({ lines: read.lines })).rejects.toMatchObject({ status: 400 });
+    });
+
+    it.each([
+      ['a reference', BelongsToUpdater, 'pals', { data: { id: CAROL } }],
+      ['a list of them', HasManyAssociator, 'friends', { data: [{ id: CAROL }] }],
+    ])('names no key in the error of the save of %s', async (_name, Updater, associationName, data) => {
+      expect.assertions(2);
+      const logged = jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
+      hookError = Object.assign(new Error(`E11000 dup key: { owner: ${BOB} }`), { name: 'MongoServerError', code: 11000 });
+
+      await expect(new Updater(Client, null, null, { associationName, recordId: ALICE }, data)
+        .perform()).rejects.toMatchObject({ message: 'The changes could not be saved.', code: 11000 });
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining(BOB));
     });
 
     it('leaves as stored the fields sent back as they were served, and saves the others', async () => {
@@ -1316,6 +1396,19 @@ describe('service > scope of the references held by nested objects and several k
       expect(json(value)).toContainEqual({ key: ['Bob'], value: 1 });
     });
 
+    it('reads the visible keys of a list of related records among those the rows hold', async () => {
+      expect.assertions(2);
+      await setAlice({ friends: [BOB, CAROL] });
+      const among = jest.spyOn(FiltersParser, 'relatedKeysAmong');
+
+      const { value } = await new PieStatGetter(Client, {
+        timezone, groupByFieldName: 'friends:name', aggregator: 'Count',
+      }, null, user).perform();
+
+      expect(json(value)).toStrictEqual([{ key: [], value: 2 }, { key: ['Carol'], value: 1 }]);
+      expect(among.mock.calls.map(([, , keys]) => json(keys).sort())).toContainEqual([BOB, CAROL]);
+    });
+
     it('adds the decimals of the slices left with the same label', async () => {
       expect.assertions(1);
       await Order.create({ buyer: CAROL, amount: '2.5' });
@@ -1538,6 +1631,44 @@ describe('service > scope of the references held by nested objects and several k
     const [served] = await redactCopies(Client, [{ _id: ALICE, ...held }], user, { timezone });
 
     expect(json(served)).toStrictEqual({ _id: ALICE, ...expected });
+  });
+
+  it.each([
+    ['a hook of the project leaves its record out', () => {
+      const aggregate = Client.aggregate.bind(Client);
+      jest.spyOn(Client, 'aggregate').mockImplementation((stages) => aggregate([
+        { $match: { name: { $ne: 'Bob' } } }, ...stages]));
+    }],
+    ['its record cannot be looked up', () => {
+      jest.spyOn(Client.collection, 'find').mockImplementation(() => { throw new Error('no connection'); });
+    }],
+  ])('leaves out a hidden key several collections may hold when %s', async (_name, breakLookup) => {
+    expect.assertions(1);
+    const record = { _id: ALICE, events: [{ kind: 'Removed', target: BOB }] };
+    breakLookup();
+
+    const [served] = await redactCopies(Client, [record], user, { timezone });
+    jest.restoreAllMocks();
+
+    expect(json(served.events)).toStrictEqual([{ kind: 'Removed' }]);
+  });
+
+  it.each([
+    ['UUID', ['7f000000-0000-4000-8000-000000000001', '7f000000-0000-4000-8000-000000000002']],
+    ['Buffer', [Buffer.from('one'), Buffer.from('two')]],
+    ['Decimal128', ['1.5', '2.5']],
+  ])('filters on the %s keys of visible records held in objects and lists', async (type, [visible, hidden]) => {
+    expect.assertions(1);
+    const Box = mongoose.model(`ErBox${type}`);
+    await mongoose.model(`ErToken${type}`).create([{ _id: visible, open: true }, { _id: hidden, open: false }]);
+    await Box.create([visible, hidden]
+      .map((token) => ({ box: { token }, rows: [{ token }] })));
+    const conditions = [['present', null], ['not_equal', null]]
+      .flatMap(([operator, value]) => ['box:token', 'rows:token'].map((field) => ({ field, operator, value })));
+
+    expect(await Promise.all(conditions.map((condition) => new ResourcesGetter(
+      Box, null, { timezone, filters: JSON.stringify(condition) }, user,
+    ).count()))).toStrictEqual([1, 1, 1, 1]);
   });
 
   it('leaves out a key that may be one of a collection with a scope that is not loaded', async () => {

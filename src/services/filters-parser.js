@@ -5,7 +5,7 @@ import { NoMatchingOperatorError, InvalidFiltersFormatError } from './errors';
 import utils from '../utils/schema';
 import Flattener from './flattener';
 import getScopedParams from '../utils/scopes';
-import { castKey, textOf } from '../utils/key-text';
+import { castKey, isBinary, textOf } from '../utils/key-text';
 import { isObjectId } from '../utils/object-id';
 import {
   listsAlong, referencesOf, referencesBeneath, typesAt, typesBeneath,
@@ -22,6 +22,13 @@ const warningFor = (collectionName, error) => (
 const { FLATTEN_SEPARATOR } = Flattener;
 
 const MATCHES_NO_ROW = { field: '_id', operator: 'in', value: [] };
+
+// Conditions as read from a request, whose values are JSON, but for the keys JSON does not hold.
+const asRequested = (conditions) => _.cloneDeepWith(conditions, (value) => {
+  if (isBinary(value) || value?._bsontype === 'Decimal128') return value;
+  return _.isObject(value) && !Array.isArray(value) && !_.isPlainObject(value)
+    ? JSON.parse(JSON.stringify(value)) : undefined;
+});
 
 // What a negated operator refuses.
 const NEGATED_OPERATORS = { not: 'equal', not_equal: 'equal', not_contains: 'contains' };
@@ -317,7 +324,7 @@ function FiltersParser(model, timezone, options, user) {
     const referencedKey = utils.getReferenceField(field.reference);
     // `find` casts the values and runs the related model's query hooks, as it did unscoped.
     const matchingRecords = await subModel
-      .find(await subModelFilterParser.perform(JSON.stringify(subCondition)));
+      .find(await subModelFilterParser.perform(asRequested(subCondition)));
     const matchingKeys = matchingRecords.map((record) => record[referencedKey]);
     const scope = user
       ? await FiltersParser.relatedScopeCondition(field, user, timezone, options)
@@ -605,7 +612,7 @@ FiltersParser.relatedScopeCondition = async (field, user, timezone, options) => 
 
     const scopeParser = new FiltersParser(relatedModel, timezone, options);
     const filters = await scopeParser.replaceAllReferences(params.filters);
-    return await scopeParser.perform(JSON.stringify(filters));
+    return await scopeParser.perform(asRequested(filters));
   } catch (error) {
     Interface.logger.warn(warningFor(collectionName, error));
     return MATCHES_NOTHING;
@@ -637,10 +644,18 @@ FiltersParser.relatedKeysAmong = async (field, scope, amongKeys, options) => {
 };
 
 // The keys that are those of a record, among the ones given: any may be when the collection is not
-// loaded.
-FiltersParser.existingKeysAmong = async (field, keys, options) => (
-  utils.getReferenceModel(options, field.reference)
-    ? FiltersParser.relatedKeysAmong(field, {}, keys, options) : keys);
+// loaded. Read without the hooks of the project, which may leave a record out.
+FiltersParser.existingKeysAmong = async (field, keys, options) => {
+  const relatedModel = utils.getReferenceModel(options, field.reference);
+  if (!relatedModel) return keys;
+
+  const referencedKey = utils.getReferenceField(field.reference);
+  const { discriminatorMapping: kind } = relatedModel.schema;
+  const records = await relatedModel.collection.find({
+    [referencedKey]: { $in: keys }, ...(kind && !kind.isRoot ? { [kind.key]: kind.value } : {}),
+  }, { projection: { [referencedKey]: 1 } }).toArray();
+  return records.map((record) => record[referencedKey]);
+};
 
 /**
  * The conditions of `params.filters` for `user`. When getScopedParams kept the caller's own scope
@@ -651,7 +666,7 @@ FiltersParser.scopedConditions = async (model, params, options, user) => {
   const conditionsOf = async (parser, filters) => {
     if (!filters) return [];
     const replaced = await parser.replaceAllReferences(filters);
-    return [await parser.perform(JSON.stringify(replaced))];
+    return [await parser.perform(asRequested(replaced))];
   };
   const parser = new FiltersParser(model, params.timezone, options, user);
   if (!params.scopeKeptApart) return conditionsOf(parser, params.filters);

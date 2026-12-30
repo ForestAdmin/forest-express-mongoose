@@ -5,6 +5,7 @@ import Flattener from './flattener';
 import utils from '../utils/schema';
 import getScopedParams from '../utils/scopes';
 import QueryBuilder from './query-builder';
+import { referencesPastMaps } from '../utils/held-references';
 import { redactSlices, refuseHiddenKeys, visibleJoinedRowsStages } from './related-record-scopes';
 
 class PieStatGetter {
@@ -24,7 +25,9 @@ class PieStatGetter {
 
   // A row whose related record the scope hides is left out, rather than grouped by a hidden value.
   async _leaveOutHiddenRelatedRecords(field, timezone, jsonQuery) {
-    const stages = await visibleJoinedRowsStages(field, this._user, timezone, this._opts);
+    const stages = await visibleJoinedRowsStages(
+      field, this._user, timezone, this._opts, this._model, jsonQuery,
+    );
     if (stages) jsonQuery.push(...stages);
   }
 
@@ -43,9 +46,12 @@ class PieStatGetter {
     const labelPath = Flattener.unflattenFieldName(subFieldName ?? groupByFieldName);
 
     await refuseHiddenKeys(this._model, [params.aggregateFieldName], this._user, params.timezone);
-    // A part of a key does not tell whose it is.
+    // A part of a key does not tell whose it is, nor does a label no type is found for.
     const holderPath = labelPath.split('.').slice(0, -1).join('.');
-    await refuseHiddenKeys(labelModel, [holderPath], this._user, params.timezone);
+    const isPastMaps = referencesPastMaps(labelModel, labelPath).length > 0;
+    await refuseHiddenKeys(
+      labelModel, [isPastMaps ? labelPath : holderPath], this._user, params.timezone,
+    );
 
     const jsonQuery = await queryBuilder.getQueryWithFiltersAndJoins(null);
     if (populateGroupByField) {

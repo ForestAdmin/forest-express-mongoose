@@ -180,6 +180,21 @@ function findAt(type, path, record, add) {
   }
 }
 
+/**
+ * The references a path may lead to once past what mongoose reads no path through: the maps held in
+ * a list, or in another map.
+ */
+export function referencesPastMaps(model, path) {
+  if (!model || typesAt(model, path).length) return [];
+  const names = path.split('.');
+  const types = names.slice(1)
+    .map((_name, index) => typesAt(model, names.slice(0, -1 - index).join('.')))
+    .find((found) => found.length) ?? [];
+  const holdsMaps = (type) => type?.instance === 'Map'
+    || (type?.instance === 'Array' && !type.schema && holdsMaps(elementTypeOf(type)));
+  return _.uniq(types.filter(holdsMaps).flatMap((type) => referencesBeneath(type)));
+}
+
 // A map declaring a reference holds one by value: it is read from the mongoose schema.
 const joinedReferences = (model, schema) => (schema?.fields ?? []).filter(isJoinedReference)
   .map(({ field, reference }) => [Flattener.unflattenFieldName(field), reference])

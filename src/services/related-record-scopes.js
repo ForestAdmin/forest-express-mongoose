@@ -10,7 +10,8 @@ import {
   copyObject, isInMap, schemaOf, storeAt, valueAt, valuesOf, writeOnCopy,
 } from '../utils/mongoose-document';
 import {
-  heldReferences, listsAlong, referencesAlong, referencesInValue, referencesWithin, typesAt,
+  heldReferences, listsAlong, referencesAlong, referencesInValue, referencesPastMaps,
+  referencesWithin, typesAt,
 } from '../utils/held-references';
 
 const { MATCHES_NOTHING, warningFor } = FiltersParser;
@@ -80,18 +81,32 @@ function conditionAt(path, condition) {
 const VISIBLE_RELATED_RECORD = '__forestVisibleRelatedRecord';
 
 // The stage leaving in the list joined at `field` the related records the user may see.
-// The visible keys are written into the query, as filters do.
-async function visibleJoinedListStages(field, user, timezone, options) {
+// The visible keys are written into the query, as filters do: those the rows hold only, since the
+// collection may have many more.
+async function visibleJoinedListStages(field, user, timezone, options, model, joinedRows) {
   if (!utils.isJoinedReference(field)) return null;
-  const visibleKeys = await visibleRelatedKeys(field, user, timezone, options);
-  if (!visibleKeys) return null;
+  if (!await FiltersParser.relatedScopeCondition(field, user, timezone, options)) return null;
 
   const path = Flattener.unflattenFieldName(field.field);
-  const key = `$$related.${utils.getReferenceField(field.reference)}`;
+  const referencedKey = utils.getReferenceField(field.reference);
+  const held = await model.aggregate([
+    ...joinedRows, { $unwind: `$${path}` }, { $group: { _id: `$${path}.${referencedKey}` } },
+  ]);
+  const visibleKeys = await visibleRelatedKeys(
+    field, user, timezone, options, held.map(({ _id }) => _id),
+  );
+  if (!visibleKeys) return null;
+
+  const key = `$$related.${referencedKey}`;
   return [{
     $addFields: {
       [path]: {
-        $filter: { input: `$${path}`, as: 'related', cond: { $in: [key, { $literal: visibleKeys }] } },
+        $filter: {
+          input: `$${path}`,
+          as: 'related',
+          // MongoDB indexes a constant set, where `$in` reads the whole list for each record.
+          cond: { $setIsSubset: [[key], { $literal: visibleKeys }] },
+        },
       },
     },
   }];
@@ -101,10 +116,13 @@ async function visibleJoinedListStages(field, user, timezone, options) {
  * The stages keeping, once `field` is joined, the rows whose related record the user may see and
  * the rows with no related record, a reference to a deleted record included; null when nothing
  * restricts them. A scope that cannot be checked keeps only the rows with no related record.
+ * @param {object[]} joinedRows the stages reading the rows of `model`, the join included
  */
-export async function visibleJoinedRowsStages(field, user, timezone, options) {
+export async function visibleJoinedRowsStages(
+  field, user, timezone, options, model, joinedRows,
+) {
   if (!utils.isToOneReference(field)) {
-    return visibleJoinedListStages(field, user, timezone, options);
+    return visibleJoinedListStages(field, user, timezone, options, model, joinedRows);
   }
 
   const scope = await FiltersParser.relatedScopeCondition(field, user, timezone, options);
@@ -371,6 +389,7 @@ export async function isScopedKey(model, path, user, timezone, { isWithin = fals
   if (!user || !path || !model) return false;
   const references = _.uniq([
     ...referencesAlong(model, schemaOfModel(model), path),
+    ...referencesPastMaps(model, path),
     ...(isWithin ? referencesWithin(model, path) : []),
   ]);
   if ((await referencesUnderScope(model, references, user, timezone)).length) return true;
