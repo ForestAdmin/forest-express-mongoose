@@ -21,8 +21,8 @@ const asJson = (value) => (
 const withoutUndefined = (values) => Object.fromEntries(Object.entries(values)
   .filter(([, value]) => value !== undefined));
 
-const refused = (path) => createError(400, `Your changes were not saved, because "${path}" holds data you cannot see, `
-  + 'so you cannot edit it. Ask someone with more access.');
+const refused = (path) => createError(400, `Your changes were not saved, because "${path}" holds data you cannot see `
+  + 'or that no longer exists, so you cannot edit it. Ask someone with more access.');
 
 // Whether a value is sent back as it was served. Not every sender gives the ids back, nor tells an
 // empty field, list or object from a missing one.
@@ -73,10 +73,14 @@ export async function withoutHiddenFields(
   // The update may find a record that a hook of the project leaves out here.
   if (!stored) throw createError(404, `The ${model.name} #${recordId} does not exist.`);
 
+  // Served without them, the key of a deleted record is no reason to refuse.
+  const [withoutHidden] = _.isEqual(stored, served) ? [stored]
+    : await redactCopies(model, [stored], user, { timezone, keepDeleted: true });
   const flattened = Flattener.getFlattenedFieldsName(fields).map(Flattener.unflattenFieldName);
   // Each field of a flattened object is one of the record, saved alone.
   const isFlattened = (path) => flattened.some((field) => field.startsWith(`${path}.`));
-  const isHiding = (path) => !_.isEqual(valueAt(stored, path), valueAt(served, path));
+  const isRedacted = (path) => !_.isEqual(valueAt(stored, path), valueAt(served, path));
+  const isHiding = (path) => !_.isEqual(valueAt(stored, path), valueAt(withoutHidden, path));
   const fieldOf = (path) => {
     const prefixes = path.split('.').map((_name, index, names) => names.slice(0, index + 1).join('.'));
     return prefixes.find((prefix) => !isFlattened(prefix)) ?? path;
@@ -94,11 +98,13 @@ export async function withoutHiddenFields(
     const field = fieldOf(path);
     const holder = path.split('.').slice(0, -1).join('.');
     // Another kind of object may show the key as a plain value.
-    const isKind = holder !== '' && isHiding(holder)
+    const isKind = holder !== '' && isRedacted(holder)
       && kindFieldsAt(model, holder).includes(path.slice(holder.length + 1));
-    if (!isKind && !isHiding(field)) return sent;
+    if (!isKind && !isRedacted(field)) return sent;
     if (isUnchanged(path, sent)) return undefined;
-    throw refused(isHiding(field) ? field : holder);
+    const hiding = [field, isKind && holder].find((one) => one && isHiding(one));
+    if (hiding) throw refused(hiding);
+    return sent;
   };
   return withoutUndefined(_.mapValues(changes, (sent, path) => keptOf(path, sent)));
 }

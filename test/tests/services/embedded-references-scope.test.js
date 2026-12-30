@@ -393,8 +393,8 @@ describe('service > scope of the references held by nested objects and several k
   });
 
   describe('when saving', () => {
-    const messageFor = (field) => `Your changes were not saved, because "${field}" holds data you cannot see, `
-      + 'so you cannot edit it. Ask someone with more access.';
+    const messageFor = (field) => `Your changes were not saved, because "${field}" holds data you cannot see `
+      + 'or that no longer exists, so you cannot edit it. Ask someone with more access.';
     const saveRow = (recordIndex, row) => new EmbeddedDocumentUpdater(
       Client, { timezone, recordId: ALICE, recordIndex }, 'lines', row, user,
     ).perform();
@@ -459,6 +459,90 @@ describe('service > scope of the references held by nested objects and several k
       await expect(save({ [name]: sent }))
         .rejects.toMatchObject({ status: 400, message: messageFor(field) });
       expect(await storedAt(field)).toStrictEqual(before);
+    });
+
+    describe('with the key of a deleted record', () => {
+      const GONE = '61224d776a326fb40f0000ff';
+      const beside = (owner) => ({
+        lines: [{ _id: LINE, owner, quantity: 1 }, { _id: CAROL, owner: CAROL, quantity: 2 }],
+      });
+      const sent = [{ _id: LINE, quantity: 5 }, { _id: CAROL, owner: CAROL, quantity: 2 }];
+
+      it.each([
+        ['lines', beside(GONE).lines, sent],
+        ['lines', beside(GONE).lines, [sent[1]]],
+        ['friends', [GONE, CAROL], [CAROL, DAVE]],
+        ['roles', { boss: GONE, peer: CAROL }, { peer: DAVE }],
+        ['sub', { extra: { owner: GONE }, qty: 1 }, { extra: { code: 'xyz' }, qty: 2 }],
+      ])('edits %s', async (field, stored, edited) => {
+        expect.assertions(1);
+        await setAlice({ [field]: stored });
+
+        await save({ [field]: edited });
+
+        expect(await storedAt(field)).toMatchObject(edited);
+      });
+
+      it('edits a row, and leaves alone a list sent back as it was served', async () => {
+        expect.assertions(2);
+        await setAlice(beside(GONE));
+
+        await save({ age: 40, lines: [{ ...sent[0], quantity: 1 }, sent[1]] });
+
+        expect(await storedAt('lines')).toStrictEqual(beside(GONE).lines
+          .map((line) => expect.objectContaining(line)));
+
+        await saveRow('1', { owner: DAVE, quantity: 3 });
+
+        expect(await storedAt('lines')).toMatchObject([{ owner: GONE }, { owner: DAVE, quantity: 3 }]);
+      });
+
+      it('still refuses beside a hidden key, and for a key that is not an ObjectId', async () => {
+        expect.assertions(3);
+        await setAlice({ friends: [GONE, BOB] });
+
+        await expect(save({ friends: [DAVE] })).rejects.toMatchObject({ status: 400, message: messageFor('friends') });
+
+        await setAlice({ sub: { extra: { code: 'gone' }, qty: 1 } });
+
+        await expect(save({ sub: { qty: 2 } })).rejects.toMatchObject({ status: 400, message: messageFor('sub') });
+
+        await setAlice({ pairs: [new mongoose.Types.ObjectId(GONE), { a: 1 }] });
+
+        await expect(save({ pairs: [{ a: 2 }] })).rejects.toMatchObject({ status: 400, message: messageFor('pairs') });
+      });
+
+      it.each([
+        ['a hook leaves the hidden record out', () => {
+          const aggregate = Client.aggregate.bind(Client);
+          jest.spyOn(Client, 'aggregate').mockImplementation((stages) => aggregate([
+            { $match: { name: { $ne: 'Bob' } } }, ...stages]));
+        }],
+        ['its record cannot be looked up', () => {
+          jest.spyOn(Interface.logger, 'warn').mockImplementation(() => {});
+          jest.spyOn(Client.collection, 'find').mockImplementation(() => { throw new Error('no connection'); });
+        }],
+      ])('refuses when %s', async (_name, breakLookup) => {
+        expect.assertions(1);
+        await setAlice(beside(BOB));
+        breakLookup();
+
+        const error = await save({ lines: sent }).catch((refusedWith) => refusedWith);
+        jest.restoreAllMocks();
+
+        expect(error).toMatchObject({ status: 400, message: messageFor('lines') });
+      });
+
+      it('refuses when the hidden record stores its id as a text', async () => {
+        expect.assertions(1);
+        await setAlice(beside(GONE));
+        await Client.collection.insertOne({ _id: GONE, name: 'Text', country: 'DE' });
+
+        const error = await save({ lines: sent }).catch((refusedWith) => refusedWith);
+        await Client.collection.deleteOne({ _id: GONE });
+
+        expect(error).toMatchObject({ status: 400, message: messageFor('lines') });
+      });
     });
 
     it('leaves as stored the fields sent back as they were served, and saves the others', async () => {

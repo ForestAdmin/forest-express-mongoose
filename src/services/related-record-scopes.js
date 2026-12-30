@@ -40,6 +40,26 @@ async function existingRelatedKeys(field, options, keys) {
   }
 }
 
+// The keys given, less the ObjectIds no record has. Read without the hooks of the project, which
+// may leave a record out. A key of another type may be written otherwise than its record has it,
+// so it is never taken for one of a deleted record.
+async function notDeletedKeys({ reference }, options, keys) {
+  const ids = keys.filter(isObjectId);
+  const { collection } = utils.getReferenceModel(options, reference) ?? {};
+  if (!collection || !ids.length) return keys;
+  const name = utils.getReferenceField(reference);
+  try {
+    const records = await collection
+      .find({ [name]: { $in: [...ids, ...ids.map(String)] } }, { projection: { [name]: 1 } })
+      .toArray();
+    const existing = new Set(records.map((record) => String(record[name])));
+    return keys.filter((key) => !isObjectId(key) || existing.has(String(key)));
+  } catch (error) {
+    Interface.logger.warn(`Cannot tell which ${utils.getReferenceCollectionName(reference)} records are deleted: ${error.message}`);
+    return keys;
+  }
+}
+
 const LOGICAL_OPERATORS = ['$and', '$or', '$nor'];
 
 /**
@@ -190,6 +210,7 @@ const modelOf = (record, model) => (record.$__ && record.constructor.collection?
  * was not served from one they emptied
  * @param {Set<object>} [options.seen] the records already checked, since loaded ones may loop
  * @param {(record: object) => object[]} [options.find] where a record holds references
+ * @param {boolean} [options.keepDeleted] whether to leave the keys of deleted records
  */
 async function redactLoadedRecords(
   model,
@@ -197,7 +218,7 @@ async function redactLoadedRecords(
   user,
   timezone,
   {
-    depth = 1, hide = emptyPath, seen = new Set(), find,
+    depth = 1, hide = emptyPath, seen = new Set(), find, keepDeleted = false,
   } = {},
 ) {
   // A reference to a collection Mongoose does not hold has no records to redact.
@@ -230,8 +251,11 @@ async function redactLoadedRecords(
     // A key several collections may hold is hidden when it is that of a hidden record of one.
     const existing = visible && places.some(({ isShared }) => isShared)
       ? new Set((await existingRelatedKeys({ reference }, opts, keys)).map(textOf)) : null;
+    const notDeleted = visible && keepDeleted
+      ? new Set((await notDeletedKeys({ reference }, opts, keys)).map(textOf)) : null;
+    const isDeleted = (value) => Boolean(notDeleted) && !notDeleted.has(textOf(keyIn(value)));
     const isHidden = (value, isShared) => Boolean(visible) && isLoaded(value)
-      && (isWithoutKey(value) || (!visible.has(textOf(keyIn(value)))
+      && (isWithoutKey(value) || (!visible.has(textOf(keyIn(value))) && !isDeleted(value)
         && (!isShared || existing.has(textOf(keyIn(value))))));
     if (visible && loaded.some(isWithoutKey)) {
       Interface.logger.warn(warningFor(
@@ -259,7 +283,9 @@ async function redactLoadedRecords(
       byModel.set(own, [...(byModel.get(own) ?? []), value]);
     });
     await Promise.all([...byModel].map(([own, values]) => redactLoadedRecords(
-      own, values, user, timezone, { depth: depth - 1, hide, seen },
+      own, values, user, timezone, {
+        depth: depth - 1, hide, seen, keepDeleted,
+      },
     )));
   }));
   hiddenAt.forEach((paths, record) => paths.forEach(({
@@ -457,13 +483,15 @@ function copyWithoutHidden(model, record, hidden, copies = new Map(), source = r
  * hides something, however deep the related records were loaded, the record given otherwise. The
  * records given are never modified.
  */
-export async function redactCopies(model, records, user, { timezone } = {}) {
+export async function redactCopies(model, records, user, { timezone, keepDeleted } = {}) {
   const hidden = new Map();
   const hide = (record, path, shown) => {
     if (!hidden.has(record)) hidden.set(record, new Map());
     hidden.get(record).set(path, shown);
   };
-  await redactLoadedRecords(model, records, user, timezone || 'UTC', { depth: Infinity, hide });
+  await redactLoadedRecords(model, records, user, timezone || 'UTC', {
+    depth: Infinity, hide, keepDeleted,
+  });
   if (!hidden.size) return records;
 
   return records.map((record) => (
