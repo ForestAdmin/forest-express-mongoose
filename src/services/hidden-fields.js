@@ -111,10 +111,15 @@ export async function withoutHiddenKeys(error, {
   model, recordId, user, timezone,
 }) {
   if (!isDatabaseError(error)) return error;
+  const name = `${utils.getModelName(model)} #${recordId}`;
   // What cannot be read may be hidden.
-  const record = await readRecord(model, recordId, user, timezone).catch(() => null);
+  const record = await readRecord(model, recordId, user, timezone).catch((failure) => {
+    Interface.logger.warn(`Cannot read the ${name} to check the error of its update: ${failure?.stack ?? failure}`);
+    return null;
+  });
   if (record?.stored && _.isEqual(record.stored, record.served)) return error;
 
-  Interface.logger.error(`Cannot update the ${utils.getModelName(model)} #${recordId}: ${error}`);
+  // Logged here only: as the `cause` of the one thrown, a project could answer with it.
+  Interface.logger.error(`Cannot update the ${name}: ${error.stack}`);
   return Object.assign(new Error('The changes could not be saved.'), { name: error.name, ..._.pick(error, ['code']) });
 }

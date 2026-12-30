@@ -575,6 +575,24 @@ describe('service > scope of the references held by nested objects and several k
       await expect(update({ quantity: 'many' })).rejects.toThrow('Cast to Number failed for value "many"');
     });
 
+    it('answers the refusal of a unique index without a hidden key, for a row too', async () => {
+      expect.assertions(2);
+      const log = jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
+      await Client.updateMany({ name: { $in: ['Alice', 'Carol'] } }, { 'meta.owner': EVE });
+      await setAlice({ lines: [{ owner: CAROL, quantity: 1 }] });
+      await Client.updateOne({ _id: CAROL }, { lines: [{ owner: CAROL, quantity: 7 }] });
+      await Client.collection.createIndex(
+        { 'meta.owner': 1, 'lines.quantity': 1 },
+        { name: 'er_unique_row', unique: true, partialFilterExpression: { 'meta.owner': { $exists: true } } },
+      );
+
+      const { code, message } = await saveRow('0', { quantity: 7 }).catch((error) => error);
+      await Client.collection.dropIndex('er_unique_row');
+
+      expect({ code, message }).toStrictEqual({ code: 11000, message: 'The changes could not be saved.' });
+      expect(log).toHaveBeenLastCalledWith(expect.stringMatching(/index: er_unique_row[^]*\n +at /));
+    });
+
     it('edits the other fields of a flattened object', async () => {
       expect.assertions(3);
       const { _id } = await Flat.create({ details: { owner: BOB, pals: [BOB, CAROL], note: 'n' } });
@@ -641,8 +659,10 @@ describe('service > scope of the references held by nested objects and several k
       ['a visible key', CAROL, true, expect.stringContaining('E11000 duplicate key error')],
       ['a record that cannot be read', CAROL, false, 'The changes could not be saved.'],
     ])('answers the refusal of a unique index without a hidden key: %s', async (_name, owner, isReadable, expected) => {
-      expect.assertions(1);
+      expect.assertions(2);
       jest.spyOn(Interface.logger, 'error').mockImplementation(() => {});
+      const warn = jest.spyOn(Interface.logger, 'warn').mockImplementation(() => {});
+      warn.mockClear();
       await Client.updateMany({ name: { $in: ['Alice', 'Carol'] } }, { 'meta.owner': owner });
       await Client.collection.createIndex(
         { 'meta.owner': 1, name: 1 },
@@ -661,6 +681,8 @@ describe('service > scope of the references held by nested objects and several k
       await Client.collection.dropIndex('er_unique');
 
       expect({ code, message }).toStrictEqual({ code: 11000, message: expected });
+      expect(warn.mock.calls.map(([logged]) => logged))
+        .toStrictEqual(isReadable ? [] : [expect.stringContaining('no connection')]);
     });
 
     it('keeps the error a hook throws and the reason of a missing field', async () => {
